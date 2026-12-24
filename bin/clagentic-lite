@@ -275,7 +275,7 @@ PLUGIN_RENDER_VERSION="v3"
 # path (enrolled repos never receive their own copy of these scripts).
 # Bump on any content change to any hook template so `clagentic-lite update`
 # re-stamps existing installs.
-CLAUDE_HOOKS_VERSION="v7"
+CLAUDE_HOOKS_VERSION="v8"
 
 # Single source of truth for which hook scripts are stamped into
 # $CLAGENTIC_LITE_HOME/.claude/hooks/. Space-separated POSIX-sh string (no
@@ -4453,6 +4453,8 @@ cmd_doctor() {
           fi
         done
       fi
+      _project_targets_check "$_rpath" "$(_instr_kind_of "$_rpath")" update >/dev/null \
+        || _fail "$_rpath: a place clagentic-lite writes is a link or belongs to another repository (named above)"
       # Check builder-contract.md (local, gitignored).
       _contract_file="$_rpath/.clagentic/lite/builder-contract.md"
       if [ ! -f "$_contract_file" ]; then
@@ -4466,11 +4468,13 @@ cmd_doctor() {
           _ra_default_branch="${CLAGENTIC_DEFAULT_BRANCH:-main}"
           _ra_ct="$SHARE_DIR/hook-shims/builder-contract.template"
           if [ -f "$_ra_ct" ]; then
-            mkdir -p "$_rpath/.clagentic/lite" 2>/dev/null || true
-            sed -e "s|__CLAGENTIC_LITE_HOME__|$CLAGENTIC_LITE_HOME|g" \
-                -e "s|__CLAGENTIC_DEFAULT_BRANCH__|$_ra_default_branch|g" \
-                "$_ra_ct" > "$_contract_file"
-            _ok "$_rpath: .clagentic/lite/builder-contract.md auto-restamped to $CLAUDE_CONTRACT_VERSION"
+            if sed -e "s|__CLAGENTIC_LITE_HOME__|$CLAGENTIC_LITE_HOME|g" \
+                   -e "s|__CLAGENTIC_DEFAULT_BRANCH__|$_ra_default_branch|g" \
+                   "$_ra_ct" | ds_write_own "$_rpath" "$_contract_file"; then
+              _ok "$_rpath: .clagentic/lite/builder-contract.md auto-restamped to $CLAUDE_CONTRACT_VERSION"
+            else
+              _fail "$_rpath: .clagentic/lite/builder-contract.md not restamped"
+            fi
           else
             printf '  WARN  %s: .clagentic/lite/builder-contract.md version %s (current: %s) — run `clagentic-lite update`\n' \
               "$_rpath" "$_repo_contract_ver" "$CLAUDE_CONTRACT_VERSION"
@@ -6141,7 +6145,10 @@ cmd_export() {
   [ -f "$_mem_db" ]   || die "export: no memory.db at $_mem_db — is this an enrolled repo?"
   [ -f "$_audit_db" ] || die "export: no audit.db at $_audit_db — is this an enrolled repo?"
 
-  [ -z "$_export_output" ] && _export_output="$_export_root/.clagentic/lite/report.html"
+  if [ -z "$_export_output" ]; then
+    _export_output="$_export_root/.clagentic/lite/report.html"
+    ds_state_folder_check "$_export_root" || die "export: nothing written"
+  fi
 
   # serialize memory rows to JSON via python3
   _mem_json=$(python3 -c "

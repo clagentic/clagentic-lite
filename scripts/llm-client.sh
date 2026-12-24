@@ -106,6 +106,7 @@ if [ -n "${CLAGENTIC_PROJECT_ROOT:-}" ]; then
 else
   REPO_ROOT=$(ds_repo_root || pwd)
 fi
+ds_state_folder_check "$REPO_ROOT" || exit 1
 AUDIT_DB="$REPO_ROOT/.clagentic/lite/audit.db"
 
 # _llm_repo_root_is_scoped — true (exit 0) only when REPO_ROOT itself is the

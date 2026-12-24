@@ -1538,5 +1538,49 @@ class TestRoleTableSweepCatchesADeliberateDisagreement(unittest.TestCase):
         )
 
 
+# ------------------------------------------------- INV-10: project write targets
+
+# Names bin/clagentic-lite gives to paths inside an enrolled project. A write,
+# delete or mode change on one of them goes through a ds_*_own / ds_write_shared
+# primitive (scripts/platform.sh).
+_PROJECT_PATH_VARS = (
+    "_canon|_rpath|_ra_path|_mpath|_wcd|_wcd_target|_is_dir|_is_file|_iwn_file|_rnb_file|"
+    "_rwr_wrapper|_rwr_ptr|_sws_wrapper|_sws_claude_dir|_sws_target|_sws_gi|_rot_path|"
+    "_rot_cs|_dot|_old_dot|_new_dot|_claude_dir|_hooks_dir|_hd|_rs_hd|_ss_target|_eip_file|"
+    "_eip_repo|_contract_file|_contract_target|_ra_contract|_ra_cs|_cs_file|_cs_target|"
+    "_cm_file|_gi|_scs_target|_hf"
+)
+_PROJECT_VAR = r'"\$\{?(?:%s)\b' % _PROJECT_PATH_VARS
+_DIRECT_PROJECT_WRITE = re.compile(
+    r'(?:>>?\s*|(?<![\w-])(?:cp|mv|rm|rmdir|mkdir|ln|chmod)\s[^|;&]*)' + _PROJECT_VAR
+)
+
+
+def _find_direct_project_writes(lines):
+    return [(n, line.strip()) for n, line in enumerate(lines, 1)
+            if not line.lstrip().startswith("#") and _DIRECT_PROJECT_WRITE.search(line)]
+
+
+class TestProjectWritesGoThroughThePrimitive(unittest.TestCase):
+    def test_no_direct_project_write_in_the_cli(self):
+        with open(os.path.join(TOOL_HOME, "bin", "clagentic-lite")) as f:
+            self.assertEqual(_find_direct_project_writes(f.readlines()), [])
+
+    def test_sweep_flags_each_direct_form(self):
+        bad = ['printf x > "$_gi"', 'printf x >> "$_cm_file"', 'cp "$t" "$_is_dir/CLAUDE.md"',
+               'mv -f "$t" "$_cs_target"', 'rm -rf -- "$_dot"', 'mkdir -p "$_claude_dir"',
+               'ln -sfn "$x" "$_claude_dir/commands"', 'chmod +x "$_ss_target"']
+        self.assertEqual(len(_find_direct_project_writes(bad)), len(bad))
+        good = ['ds_mkdir_own "$_canon" "$_dot"', 'printf x | ds_write_own "$_canon" "$_gi"']
+        self.assertEqual(_find_direct_project_writes(good), [])
+
+    def test_runtime_writers_check_the_state_folder(self):
+        for rel in ("scripts/gates.sh", "scripts/memory.sh", "scripts/llm-client.sh",
+                    "share/hook-shims/stop-summarize.sh.template",
+                    "share/hook-shims/post-tool-nudge.sh.template"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                self.assertIn('ds_state_folder_check "$REPO_ROOT"', f.read())
+
+
 if __name__ == "__main__":
     unittest.main()
