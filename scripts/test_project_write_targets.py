@@ -336,6 +336,45 @@ class TestProjectWriteTargets(unittest.TestCase):
                 if argv[0] == "unenroll":
                     self.assertNotIn(p.repo, p.registry())
 
+    def test_linked_state_folder_at_run_time(self):
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        second = os.path.join(p.root, "second")
+        p.init(second)
+        rc, out = p.run("enroll", second)
+        self.assertEqual(rc, 0, out)
+        p.relink(".clagentic", "../outside/dir")
+        hooks = os.path.join(self.tool, "share", "hook-shims")
+        payload = '{"session_id":"s","tool_name":"Bash","output":"x"}'
+        before = p.outside_state()
+        # (name, command, must fail)
+        rows = [
+            ("gates", ["sh", os.path.join(self.tool, "scripts", "gates.sh"),
+                       "log-run", "row", "pass", "x"], True),
+            ("memory", ["sh", os.path.join(self.tool, "scripts", "memory.sh"),
+                        "log-turn", "note"], True),
+            ("stop hook", ["sh", os.path.join(hooks, "stop-summarize.sh.template")], False),
+            ("tool hook", ["sh", os.path.join(hooks, "post-tool-nudge.sh.template")], False),
+        ]
+        for name, command, fails in rows:
+            with self.subTest(name):
+                proc = subprocess.run(command, cwd=p.repo, env=p.env, input=payload,
+                                      capture_output=True, text=True, timeout=60)
+                out = proc.stdout + proc.stderr
+                self.assertEqual(p.outside_state(), before, out)
+                self.assertEqual(proc.returncode != 0, fails, out)
+                if fails:
+                    self.assertIn("enroll --force", out)
+        for argv in (["update", "--restamp"], ["doctor"]):
+            with self.subTest(argv[0]):
+                rc, out = p.run(*argv)
+                self.assertEqual(p.outside_state(), before, out)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("enroll --force", out)
+                if argv[0] == "update":
+                    self.assertIn("re-stamped (--restamp): %s" % second, out)
+
     def test_shared_file_link_inside_the_project_stays_a_link(self):
         p = _Project(self, [("CLAUDE.md", "AGENTS.md")])
         _write(os.path.join(p.repo, "AGENTS.md"), "# AGENTS.md\n<!-- %s -->\n" % MARK)
