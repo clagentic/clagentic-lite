@@ -500,9 +500,10 @@ stamp_shim() {
   fi
 
   # Write shim: substitute __CLAGENTIC_LITE_HOME__ with the real path.
-  sed "s|__CLAGENTIC_LITE_HOME__|$CLAGENTIC_LITE_HOME|g" "$_ss_template" > "$_ss_target"
-  chmod +x "$_ss_target"
-  return 0
+  _ss_git_dir=$(dirname "$_ss_hooks_dir")
+  sed "s|__CLAGENTIC_LITE_HOME__|$CLAGENTIC_LITE_HOME|g" "$_ss_template" \
+    | ds_write_own "$_ss_git_dir" "$_ss_target" || return 1
+  ds_chmod_own "$_ss_git_dir" "$_ss_target" +x
 }
 
 # _ipv4_octet_in_range / _host_is_local_ip4 / _router_url_classify were
@@ -858,14 +859,14 @@ _stamp_claude_settings() {
   # can emit output, warn, refuse, or touch the temp/target files in that case.
   [ -n "$_scs_router_url" ] && _validate_router_url "$_scs_router_url"
 
-  _scs_tmp="${_scs_target}.tmp.$$"
-  _secret_tmp_create "$_scs_tmp" || { warn "could not chmod 600 settings-stamp temp file — aborting to avoid a momentarily-exposed settings.json"; return 1; }
+  _scs_root=$(dirname "$(dirname "$_scs_target")")
   if [ -n "$_scs_comment_sed" ]; then
-    _render_claude_settings_body "$_scs_template" | sed "$_scs_comment_sed" >> "$_scs_tmp"
+    _render_claude_settings_body "$_scs_template" | sed "$_scs_comment_sed" \
+      | ds_write_own "$_scs_root" "$_scs_target" 600
   else
-    _render_claude_settings_body "$_scs_template" >> "$_scs_tmp"
+    _render_claude_settings_body "$_scs_template" \
+      | ds_write_own "$_scs_root" "$_scs_target" 600
   fi
-  mv -f "$_scs_tmp" "$_scs_target"
 }
 
 # ---------------------------------------------------------------- clagentic-lite plugin render (config-aware, single plugin)
@@ -2429,9 +2430,12 @@ _instr_write_wrapper() {
       [ -z "$_wcd_nested" ] || printf '\n%s\n' "$_wcd_nested"
     fi
   } > "$_wcd_region"
-  cat "$_wcd_above" "$_wcd_region" "$_wcd_outside" > "$_wcd_target"
+  _wcd_rc=0
+  cat "$_wcd_above" "$_wcd_region" "$_wcd_outside" \
+    | ds_write_shared "$_wcd" "$_wcd_target" || _wcd_rc=1
   rm -f "$_wcd_above" "$_wcd_outside" "$_wcd_region" "$_wcd_titled"
   rmdir "$_wcd_scratch" 2>/dev/null || true
+  [ "$_wcd_rc" -eq 0 ] || return 1
   say "stamped wrapper $_wcd_name: $_wcd_target" >&2
 }
 
@@ -2446,12 +2450,12 @@ _instr_write_notice() {
   _iwn_file="$1"; _iwn_template="$2"; _iwn_full="${3:-0}"
   _iwn_tmp=$(mktemp "${TMPDIR:-/tmp}/clagentic-notice.XXXXXX") || return 1
   _instr_retitled "$_iwn_template" "$(basename "$_iwn_file")" > "$_iwn_tmp"
+  _iwn_rc=0
   if [ "$_iwn_full" = "1" ]; then
-    cp "$_iwn_tmp" "$_iwn_file"
+    ds_write_shared "$(dirname "$_iwn_file")" "$_iwn_file" < "$_iwn_tmp" || _iwn_rc=1
   else
-    _instr_notice_block "$_iwn_file" "$_iwn_tmp"
+    _instr_notice_block "$_iwn_file" "$_iwn_tmp" || _iwn_rc=1
   fi
-  _iwn_rc=$?
   rm -f "$_iwn_tmp"
   return "$_iwn_rc"
 }
@@ -2472,6 +2476,7 @@ _instr_write_notice() {
 _instr_sync() {
   _is_dir="$1"; _is_kind="$2"; _is_mode="$3"; _is_label="${4:-}"
   _INSTR_WRITTEN=0
+  _is_failed=0
   if [ "$_is_kind" = "wrapper" ]; then
     _is_template="$SHARE_DIR/hook-shims/CLAUDE.md.wrapper.template"
     _is_missing="CLAUDE.md.wrapper.template missing — skipping wrapper CLAUDE.md"
@@ -2492,11 +2497,12 @@ _instr_sync() {
   for _is_n in $_is_stamped; do
     _is_file="$_is_dir/$_is_n"
     if [ "$_is_kind" = "wrapper" ]; then
-      _instr_write_wrapper "$_is_dir" "$_is_n" "$_is_template" "$_is_imports" || continue
+      _instr_write_wrapper "$_is_dir" "$_is_n" "$_is_template" "$_is_imports" \
+        || { _instr_failed "$_is_file"; continue; }
     elif grep -q 'clagentic-claude-md-version' "$_is_file" 2>/dev/null; then
-      _instr_write_notice "$_is_file" "$_is_template" 1
+      _instr_write_notice "$_is_file" "$_is_template" 1 || { _instr_failed "$_is_file"; continue; }
     else
-      _instr_write_notice "$_is_file" "$_is_template"
+      _instr_write_notice "$_is_file" "$_is_template" || { _instr_failed "$_is_file"; continue; }
     fi
     case "$_is_mode:$_is_kind" in
       enroll:wrapper)  : ;;
@@ -2512,12 +2518,14 @@ _instr_sync() {
   if [ "$_is_kind" != "wrapper" ] && printf '%s\n' "$_is_stamped" | grep -qxF 'CLAUDE.md'; then
     _is_findings=$(_instr_diff "$_is_dir" "$_is_kind")
     printf '%s\n' "$_is_findings" | sed -n 's/^drift import-missing //p' | while IFS= read -r _is_l; do
-      printf '\n%s\n' "$_is_l" >> "$_is_dir/CLAUDE.md"
-    done
+      { cat "$_is_dir/CLAUDE.md"; printf '\n%s\n' "$_is_l"; } \
+        | ds_write_shared "$_is_dir" "$_is_dir/CLAUDE.md" || exit 1
+    done || _instr_failed "$_is_dir/CLAUDE.md"
     for _is_l in $(printf '%s\n' "$_is_findings" | sed -n 's/^drift import-extra //p'); do
       _is_tmp=$(mktemp "${TMPDIR:-/tmp}/clagentic-import.XXXXXX") || return 1
       grep -vxF -- "$_is_l" "$_is_dir/CLAUDE.md" > "$_is_tmp" || true
-      cp "$_is_tmp" "$_is_dir/CLAUDE.md"
+      ds_write_shared "$_is_dir" "$_is_dir/CLAUDE.md" < "$_is_tmp" \
+        || _instr_failed "$_is_dir/CLAUDE.md"
       rm -f "$_is_tmp"
     done
   fi
@@ -2534,16 +2542,22 @@ _instr_sync() {
       if [ "$_is_kind" = "wrapper" ]; then
         if _instr_write_wrapper "$_is_dir" CLAUDE.md "$_is_template" "$_is_imports"; then
           _INSTR_WRITTEN=1
+        else
+          _instr_failed "$_is_dir/CLAUDE.md"
         fi
       else
-        cp "$_is_template" "$_is_dir/CLAUDE.md"
-        if printf '%s\n' "$_is_imports" | grep -qxF '@AGENTS.md'; then
-          printf '\n@AGENTS.md\n' >> "$_is_dir/CLAUDE.md"
+        _is_also=""
+        printf '%s\n' "$_is_imports" | grep -qxF '@AGENTS.md' && _is_also=1
+        if ! { cat "$_is_template"; [ -z "$_is_also" ] || printf '\n@AGENTS.md\n'; } \
+             | ds_write_shared "$_is_dir" "$_is_dir/CLAUDE.md"; then
+          _instr_failed "$_is_dir/CLAUDE.md"
+        elif [ -n "$_is_also" ]; then
           say "stamped CLAUDE.md (imports the project's AGENTS.md): $_is_dir/CLAUDE.md"
+          _INSTR_WRITTEN=1
         else
           say "stamped CLAUDE.md: $_is_dir/CLAUDE.md"
+          _INSTR_WRITTEN=1
         fi
-        _INSTR_WRITTEN=1
       fi
     elif [ "$_is_kind" = "wrapper" ]; then
       warn "existing CLAUDE.md in wrapper $_is_dir is not clagentic-managed — leaving it untouched. To have enroll stamp the wrapper notice, delete or rename that file and run enroll again"
@@ -2553,7 +2567,13 @@ _instr_sync() {
       warn "existing CLAUDE.md in $_is_dir is not clagentic-managed — leaving it untouched"
     fi
   fi
-  return 0
+  return "$_is_failed"
+}
+
+# _instr_failed FILE — records a write _instr_sync could not make.
+_instr_failed() {
+  _is_failed=1
+  warn "not stamped: $1"
 }
 
 # _instr_doctor_report DIR KIND LABEL
@@ -2626,8 +2646,6 @@ _stamp_wrapper_settings() {
   [ -f "$_sws_template" ] || { warn "claude-settings.template missing — skipping wrapper settings stamp"; return 0; }
 
   _sws_claude_dir="$_sws_wrapper/.claude"
-  mkdir -p "$_sws_claude_dir" || { warn "cannot create $_sws_claude_dir"; return 0; }
-
   # Stamp settings.json with __CLAGENTIC_LITE_HOME__ substituted.
   # Use a distinct $comment marker so the wrapper file is self-describing.
   _sws_target="$_sws_claude_dir/settings.json"
@@ -2640,26 +2658,32 @@ _stamp_wrapper_settings() {
     fi
   fi
 
+  ds_mkdir_own "$_sws_wrapper" "$_sws_claude_dir" \
+    || { warn "cannot create $_sws_claude_dir"; return 1; }
+
   # Generate settings.json from the shared template (router env block
   # included when CLAGENTIC_ROUTER_URL is set), then replace the $comment
   # value so it identifies this as a wrapper-settings file (version: v1).
   # _stamp_claude_settings validates CLAGENTIC_ROUTER_URL and writes
   # atomically -- see that function's doc comment.
   _stamp_claude_settings "$_sws_template" "$_sws_target" \
-    "s|clagentic-settings-version: v[^ ]*|clagentic-wrapper-settings-version: $CLAUDE_WRAPPER_SETTINGS_VERSION|g"
+    "s|clagentic-settings-version: v[^ ]*|clagentic-wrapper-settings-version: $CLAUDE_WRAPPER_SETTINGS_VERSION|g" \
+    || return 1
 
   # Symlink commands/ so slash commands are available in wrapper sessions.
-  ln -sfn "$CLAGENTIC_LITE_HOME/.claude/commands" "$_sws_claude_dir/commands"
+  ds_link_own "$_sws_wrapper" "$_sws_claude_dir/commands" "$CLAGENTIC_LITE_HOME/.claude/commands" \
+    || return 1
 
   # Add .claude/ to .gitignore only when the wrapper dir is not a git repo.
   # (Wrapper dirs are by definition non-git, but guard for robustness.)
   if ! git -C "$_sws_wrapper" rev-parse --git-dir >/dev/null 2>&1; then
     _sws_gi="$_sws_wrapper/.gitignore"
     if [ ! -f "$_sws_gi" ]; then
-      printf '.claude/\n' > "$_sws_gi"
+      printf '.claude/\n' | ds_write_own "$_sws_wrapper" "$_sws_gi" || return 1
       say "created $_sws_gi with .claude/ pattern" >&2
     elif ! grep -qxF '.claude/' "$_sws_gi" 2>/dev/null; then
-      printf '.claude/\n' >> "$_sws_gi"
+      { cat "$_sws_gi"; printf '.claude/\n'; } \
+        | ds_write_own "$_sws_wrapper" "$_sws_gi" || return 1
       say "added .claude/ to $_sws_gi" >&2
     fi
   fi
@@ -3498,6 +3522,7 @@ cmd_enroll() {
     esac
   done
   export ENROLL_FORCE
+  ds_git_env_scrub
 
   # Default to $PWD if no paths given.
   [ -z "$_paths" ] && _paths="$PWD"
@@ -3529,7 +3554,12 @@ cmd_enroll() {
 _register_wrapper_repo() (
   _rwr_wrapper="$1"
   _rwr_repo="$2"
-  printf '%s\n' "$_rwr_repo" >> "$_rwr_wrapper/.clagentic-project"
+  ds_git_env_scrub
+  _wrapper_targets_check "$_rwr_wrapper" enroll || return 1
+  _project_targets_check "$_rwr_repo" nested enroll || return 1
+  _rwr_ptr="$_rwr_wrapper/.clagentic-project"
+  { [ ! -f "$_rwr_ptr" ] || cat "$_rwr_ptr"; printf '%s\n' "$_rwr_repo"; } \
+    | ds_write_own "$_rwr_wrapper" "$_rwr_ptr" || return 1
   _instr_sync "$_rwr_wrapper" wrapper enroll
   _stamp_wrapper_settings "$_rwr_wrapper"
   _enroll_one "$_rwr_repo"
@@ -3604,14 +3634,17 @@ _ignore_pattern_present() {
   grep -qxF "$2" "$_ipp_ex" 2>/dev/null
 }
 
-# _append_ignore_line FILE LINE
+# _append_ignore_line BASE FILE LINE
 # Appends LINE, first terminating an unterminated last line so the new
 # pattern is never glued onto the user's final one.
 _append_ignore_line() {
-  if [ -s "$1" ] && [ -n "$(tail -c 1 "$1" 2>/dev/null)" ]; then
-    printf '\n' >> "$1"
-  fi
-  printf '%s\n' "$2" >> "$1"
+  {
+    if [ -f "$2" ]; then
+      cat "$2"
+      [ -z "$(tail -c 1 "$2" 2>/dev/null)" ] || printf '\n'
+    fi
+    printf '%s\n' "$3"
+  } | ds_write_own "$1" "$2"
 }
 
 # _ensure_ignore_patterns REPO PATTERN...
@@ -3622,11 +3655,12 @@ _ensure_ignore_patterns() {
   _eip_repo="$1"; shift
   _eip_target=$(_ignore_target "$_eip_repo")
   if [ "$_eip_target" = "exclude" ]; then
-    _eip_file=$(_repo_exclude_file "$_eip_repo") \
-      || { warn "cannot resolve info/exclude for $_eip_repo — not writing ignore patterns"; return 0; }
-    mkdir -p "$(dirname "$_eip_file")" \
-      || { warn "cannot create $(dirname "$_eip_file") — not writing ignore patterns"; return 0; }
+    ds_git_dirs "$_eip_repo" \
+      || { warn "cannot resolve info/exclude for $_eip_repo — not writing ignore patterns"; return 1; }
+    _eip_base="$DS_GIT_COMMON"
+    _eip_file="$_eip_base/info/exclude"
   else
+    _eip_base="$_eip_repo"
     _eip_file="$_eip_repo/.gitignore"
   fi
   for _eip_pat in "$@"; do
@@ -3639,9 +3673,105 @@ _ensure_ignore_patterns() {
       say "note: $_eip_repo ignores the blanket .clagentic/ — governance files (dispositions.json, osv-ignore) may be untrackable; consider replacing with .clagentic/lite/"
       continue
     fi
-    _append_ignore_line "$_eip_file" "$_eip_pat"
+    ds_mkdir_own "$_eip_base" "$(dirname "$_eip_file")" \
+      && _append_ignore_line "$_eip_base" "$_eip_file" "$_eip_pat" \
+      || { warn "not writing ignore patterns to $_eip_file"; return 1; }
     say "added $_eip_pat to $_eip_file"
   done
+}
+
+# _left_alone PATH — says so when PATH is a link that is not going to be written.
+_left_alone() {
+  [ -L "$1" ] || return 0
+  say "left $1 alone (a link; nothing is written there)"
+}
+
+# _project_targets_check REPO KIND MODE
+# Checks every place MODE (enroll, update, restamp) would write in REPO, before
+# the first write. Only what would be written can fail it.
+_project_targets_check() {
+  _ptc_r="$1"; _ptc_kind="$2"; _ptc_mode="$3"; _ptc_bad=0
+  ds_state_folder_check "$_ptc_r" || _ptc_bad=1
+  ds_git_dirs "$_ptc_r" || return 1
+  _ptc_force=0
+  [ "$_ptc_mode" = "enroll" ] && _ptc_force="${ENROLL_FORCE:-0}"
+
+  for _ptc_h in pre-commit pre-push; do
+    _ptc_f="$DS_GIT_DIR/hooks/$_ptc_h"
+    if [ "$_ptc_mode" = "restamp" ] || [ "$_ptc_force" = "1" ] || [ ! -f "$_ptc_f" ] \
+       || grep -q 'managed-by: clagentic' "$_ptc_f" 2>/dev/null; then
+      ds_own_path "$DS_GIT_DIR" "$_ptc_f" || _ptc_bad=1
+    else
+      _left_alone "$_ptc_f"
+    fi
+  done
+
+  _ptc_f="$_ptc_r/.claude/settings.json"
+  if grep -q 'managed-by: clagentic' "$_ptc_f" 2>/dev/null \
+     || { [ "$_ptc_mode" = "enroll" ] && { [ "$_ptc_force" = "1" ] || [ ! -f "$_ptc_f" ]; }; }; then
+    ds_own_path "$_ptc_r" "$_ptc_f" || _ptc_bad=1
+  else
+    _left_alone "$_ptc_r/.claude"
+    _left_alone "$_ptc_f"
+  fi
+
+  if [ "$_ptc_mode" = "enroll" ]; then
+    case "${CLAGENTIC_IGNORE_TARGET:-}" in
+      gitignore|exclude) _ptc_ig="$CLAGENTIC_IGNORE_TARGET" ;;
+      *) _ptc_ig=gitignore; [ "$_ptc_kind" = "nested" ] && _ptc_ig=exclude ;;
+    esac
+    _ptc_need=0
+    _ignore_pattern_present "$_ptc_r" '.claude/' || _ptc_need=1
+    _ignore_pattern_present "$_ptc_r" '.clagentic/lite/' \
+      || _ignore_pattern_present "$_ptc_r" '.clagentic/' || _ptc_need=1
+    if [ "$_ptc_need" -eq 0 ]; then
+      _left_alone "$_ptc_r/.gitignore"
+    elif [ "$_ptc_ig" = "exclude" ]; then
+      ds_own_path "$DS_GIT_COMMON" "$DS_GIT_COMMON/info/exclude" || _ptc_bad=1
+    else
+      ds_own_path "$_ptc_r" "$_ptc_r/.gitignore" || _ptc_bad=1
+    fi
+  fi
+
+  _instr_targets_check "$_ptc_r" "$_ptc_kind" "$_ptc_mode" || _ptc_bad=1
+  return "$_ptc_bad"
+}
+
+# _instr_targets_check DIR KIND MODE
+_instr_targets_check() {
+  _itc_bad=0
+  _itc_desired=$(_instr_desired "$1" "$2")
+  _itc_names=$(printf '%s\n' "$_itc_desired" | sed -n 's/^stamped //p')
+  if [ "$3" = "enroll" ] && [ -z "$_itc_names" ]; then
+    _itc_names=$(printf '%s\n' "$_itc_desired" | sed -n 's/^create //p')
+  fi
+  for _itc_n in CLAUDE.md AGENTS.md; do
+    if printf '%s\n' "$_itc_names" | grep -qxF "$_itc_n"; then
+      ds_shared_target "$1" "$1/$_itc_n" >/dev/null || _itc_bad=1
+    else
+      _left_alone "$1/$_itc_n"
+    fi
+  done
+  return "$_itc_bad"
+}
+
+# _wrapper_targets_check WRAPPER_DIR MODE
+_wrapper_targets_check() {
+  _wtc_bad=0
+  if [ "$2" = "enroll" ]; then
+    ds_own_path "$1" "$1/.clagentic-project" || _wtc_bad=1
+  fi
+  _instr_targets_check "$1" wrapper "$2" || _wtc_bad=1
+  _wtc_f="$1/.claude/settings.json"
+  if [ "$2" != "enroll" ] || [ "${ENROLL_FORCE:-0}" = "1" ] || [ ! -f "$_wtc_f" ] \
+     || grep -q 'managed-by: clagentic' "$_wtc_f" 2>/dev/null; then
+    ds_own_path "$1" "$_wtc_f" || _wtc_bad=1
+    if ! git -C "$1" rev-parse --git-dir >/dev/null 2>&1 \
+       && ! grep -qxF '.claude/' "$1/.gitignore" 2>/dev/null; then
+      ds_own_path "$1" "$1/.gitignore" || _wtc_bad=1
+    fi
+  fi
+  return "$_wtc_bad"
 }
 
 _enroll_one() {
@@ -3792,9 +3922,14 @@ _enroll_one() {
     fi
   fi
 
+  if ! _project_targets_check "$_canon" "$(_instr_kind_of "$_canon")" enroll; then
+    warn "enroll: nothing was written in $_canon and it is not registered"
+    return 1
+  fi
+
   # Initialize .clagentic/lite/ DBs in the enrolled repo.
   _dot="$_canon/.clagentic/lite"
-  mkdir -p "$_dot" && chmod 755 "$_dot" \
+  ds_mkdir_own "$_canon" "$_dot" && ds_chmod_own "$_canon" "$_dot" 755 \
     || { warn "cannot create $_dot"; return 1; }
 
   # A repo-local .clagentic/config present at enroll time is NOT read on
@@ -3820,13 +3955,9 @@ _enroll_one() {
   CLAGENTIC_PROJECT_ROOT="$_canon" "$CLAGENTIC_LITE_HOME/scripts/gates.sh" init
 
   # Stamp hook shims.
-  _git_dir=$(git -C "$_canon" rev-parse --git-dir)
-  # git rev-parse --git-dir may return a relative path when inside the repo.
-  case "$_git_dir" in
-    /*) _hooks_dir="$_git_dir/hooks" ;;
-    *)  _hooks_dir="$_canon/$_git_dir/hooks" ;;
-  esac
-  mkdir -p "$_hooks_dir" || true
+  ds_git_dirs "$_canon" || return 1
+  _hooks_dir="$DS_GIT_DIR/hooks"
+  ds_mkdir_own "$DS_GIT_DIR" "$_hooks_dir" || true
 
   stamp_shim pre-commit "$_hooks_dir" || true
   stamp_shim pre-push   "$_hooks_dir" || true
@@ -3840,7 +3971,6 @@ _enroll_one() {
   _claude_settings_template="$SHARE_DIR/hook-shims/claude-settings.template"
   if [ -f "$_claude_settings_template" ]; then
     _claude_dir="$_canon/.claude"
-    mkdir -p "$_claude_dir" || { warn "cannot create $_claude_dir"; }
 
     # Generate settings.json with absolute hook paths substituted in.
     _cs_target="$_claude_dir/settings.json"
@@ -3854,10 +3984,12 @@ _enroll_one() {
     fi
 
     if [ -n "$_claude_dir" ]; then
+      ds_mkdir_own "$_canon" "$_claude_dir" || return 1
       _stamp_claude_settings "$_claude_settings_template" "$_cs_target"
 
       # Symlink commands/ — markdown only, no path traversal.
-      ln -sfn "$CLAGENTIC_LITE_HOME/.claude/commands" "$_claude_dir/commands"
+      ds_link_own "$_canon" "$_claude_dir/commands" "$CLAGENTIC_LITE_HOME/.claude/commands" \
+        || return 1
 
       # Skills (/infosec-rt, /eng-consult) are installed globally via the
       # clagentic-lite plugin (claude plugin install, run during init).
@@ -3888,10 +4020,10 @@ _enroll_one() {
   _contract_target="$_canon/.clagentic/lite/builder-contract.md"
   _default_branch="${CLAGENTIC_DEFAULT_BRANCH:-main}"
   if [ -f "$_contract_template" ]; then
-    mkdir -p "$_canon/.clagentic/lite" 2>/dev/null || true
+    ds_mkdir_own "$_canon" "$_canon/.clagentic/lite" || return 1
     sed -e "s|__CLAGENTIC_LITE_HOME__|$CLAGENTIC_LITE_HOME|g" \
         -e "s|__CLAGENTIC_DEFAULT_BRANCH__|$_default_branch|g" \
-        "$_contract_template" > "$_contract_target"
+        "$_contract_template" | ds_write_own "$_canon" "$_contract_target" || return 1
     say "stamped builder contract: $_contract_target"
   else
     warn "builder-contract.template missing — skipping builder contract stamp"
@@ -3954,6 +4086,7 @@ cmd_unenroll() {
     esac
   done
 
+  ds_git_env_scrub
   _canon=$(ds_realpath "$_path")
 
   if ! git -C "$_canon" rev-parse --git-dir >/dev/null 2>&1; then
@@ -3961,19 +4094,25 @@ cmd_unenroll() {
     return 1
   fi
 
-  _git_dir=$(git -C "$_canon" rev-parse --git-dir)
-  case "$_git_dir" in
-    /*) _hooks_dir="$_git_dir/hooks" ;;
-    *)  _hooks_dir="$_canon/$_git_dir/hooks" ;;
-  esac
+  _un_rc=0
+  ds_state_folder_check "$_canon" || _un_rc=1
+  _un_hooks="pre-commit pre-push"
+  if ds_git_dirs "$_canon"; then
+    _hooks_dir="$DS_GIT_DIR/hooks"
+  else
+    _un_rc=1; _un_hooks=""
+  fi
 
   # Remove only clagentic-owned hooks.
-  for _hook in pre-commit pre-push; do
+  for _hook in $_un_hooks; do
     _hf="$_hooks_dir/$_hook"
     if [ -f "$_hf" ]; then
       if grep -q 'managed-by: clagentic' "$_hf" 2>/dev/null; then
-        rm -f "$_hf"
-        say "removed hook: $_hf"
+        if ds_rm_own "$DS_GIT_DIR" "$_hf"; then
+          say "removed hook: $_hf"
+        else
+          _un_rc=1
+        fi
       else
         say "skipping non-clagentic hook: $_hf"
       fi
@@ -3983,20 +4122,27 @@ cmd_unenroll() {
   # Remove clagentic-owned Claude Code integration (.claude/).
   _cs_file="$_canon/.claude/settings.json"
   if [ -f "$_cs_file" ] && grep -q 'managed-by: clagentic' "$_cs_file" 2>/dev/null; then
-    rm -f "$_cs_file"
-    # Remove symlink we own for commands/.
-    rm -f "$_canon/.claude/commands"
-    # Agents and skills are installed globally via the plugin — no per-repo files to remove.
-    # Remove .claude/ dir only if now empty.
-    rmdir "$_canon/.claude" 2>/dev/null || true
-    say "removed Claude Code wiring: $_canon/.claude"
+    if ds_rm_own "$_canon" "$_cs_file"; then
+      # Remove symlink we own for commands/.
+      ds_unlink_own "$_canon" "$_canon/.claude/commands" || _un_rc=1
+      # Agents and skills are installed globally via the plugin — no per-repo files to remove.
+      # Remove .claude/ dir only if now empty.
+      ds_rmdir_own "$_canon" "$_canon/.claude" 2>/dev/null || true
+      say "removed Claude Code wiring: $_canon/.claude"
+    else
+      _un_rc=1
+    fi
   fi
 
   # Remove clagentic-managed CLAUDE.md.
   _cm_file="$_canon/CLAUDE.md"
   if [ -f "$_cm_file" ] && grep -q 'managed-by: clagentic' "$_cm_file" 2>/dev/null; then
-    rm -f "$_cm_file"
-    say "removed CLAUDE.md: $_cm_file"
+    # A CLAUDE.md link to a file of this project is removed; the file stays.
+    if ds_shared_target "$_canon" "$_cm_file" >/dev/null && ds_unlink_own "$_canon" "$_cm_file"; then
+      say "removed CLAUDE.md: $_cm_file"
+    else
+      _un_rc=1
+    fi
   fi
 
   # Deregister.
@@ -4015,14 +4161,18 @@ cmd_unenroll() {
   if [ "$UNENROLL_PURGE" -eq 1 ]; then
     _dot="$_canon/.clagentic/lite"
     if [ -d "$_dot" ]; then
-      rm -rf -- "$_dot"
-      say "purged: $_dot"
+      if ds_rm_own "$_canon" "$_dot" -r; then
+        say "purged: $_dot"
+      else
+        _un_rc=1
+      fi
     fi
   else
     say "note: .clagentic/lite/ left in place (use --purge to remove audit.db, memory.db, and builder-contract.md)"
   fi
 
   say "unenrolled: $_canon"
+  return "$_un_rc"
 }
 
 # ---------------------------------------------------------------- list
@@ -5089,12 +5239,13 @@ _RNB_V1_BLOCK_LINES=8
 _instr_notice_block() {
   _rnb_file="$1"
   _rnb_template="$2"
+  _rnb_root=$(dirname "$_rnb_file")
   _rnb_total=$(wc -l < "$_rnb_file" 2>/dev/null || echo 0)
 
   # Short path: file has fewer lines than the v1 block — nothing follows the
   # managed block regardless of version.
   if [ "$_rnb_total" -lt "$_RNB_V1_BLOCK_LINES" ]; then
-    cp "$_rnb_template" "$_rnb_file"
+    ds_write_shared "$_rnb_root" "$_rnb_file" < "$_rnb_template" || return 1
     return 0
   fi
 
@@ -5121,9 +5272,9 @@ _instr_notice_block() {
       {
         cat "$_rnb_template"
         printf '%s\n' "$_rnb_user"
-      } > "$_rnb_file"
+      } | ds_write_shared "$_rnb_root" "$_rnb_file" || return 1
     else
-      cp "$_rnb_template" "$_rnb_file"
+      ds_write_shared "$_rnb_root" "$_rnb_file" < "$_rnb_template" || return 1
     fi
     return 0
   fi
@@ -5140,9 +5291,9 @@ _instr_notice_block() {
     {
       cat "$_rnb_template"
       printf '%s\n' "$_rnb_user"
-    } > "$_rnb_file"
+    } | ds_write_shared "$_rnb_root" "$_rnb_file" || return 1
   else
-    cp "$_rnb_template" "$_rnb_file"
+    ds_write_shared "$_rnb_root" "$_rnb_file" < "$_rnb_template" || return 1
   fi
   return 0
 }
@@ -5158,13 +5309,14 @@ _restamp_repo_artifacts() {
   _ra_path="$1"
   _ra_label="$2"
   _ra_count=0
+  _ra_rc=0
 
   # Re-stamp the instruction-file notice (CLAUDE.md or AGENTS.md, whichever
   # carries the marker) through the one writer: only the generated region is
   # replaced, user content below it is preserved, and no stamp is created or
   # moved. The committed repo notice is a thin block that is true for any
   # teammate regardless of whether clagentic-lite is installed.
-  _instr_sync "$_ra_path" "$(_instr_kind_of "$_ra_path")" restamp "$_ra_label"
+  _instr_sync "$_ra_path" "$(_instr_kind_of "$_ra_path")" restamp "$_ra_label" || _ra_rc=1
   _ra_count=$((_ra_count+_INSTR_WRITTEN))
 
   # Re-stamp .clagentic/lite/builder-contract.md — always a full restamp (gitignored,
@@ -5174,11 +5326,14 @@ _restamp_repo_artifacts() {
     _ra_contract_template="$SHARE_DIR/hook-shims/builder-contract.template"
     if [ -f "$_ra_contract_template" ]; then
       _ra_default_branch="${CLAGENTIC_DEFAULT_BRANCH:-main}"
-      sed -e "s|__CLAGENTIC_LITE_HOME__|$CLAGENTIC_LITE_HOME|g" \
-          -e "s|__CLAGENTIC_DEFAULT_BRANCH__|$_ra_default_branch|g" \
-          "$_ra_contract_template" > "$_ra_contract"
-      say "re-stamped${_ra_label}: $_ra_path/.clagentic/lite/builder-contract.md" >&2
-      _ra_count=$((_ra_count+1))
+      if sed -e "s|__CLAGENTIC_LITE_HOME__|$CLAGENTIC_LITE_HOME|g" \
+             -e "s|__CLAGENTIC_DEFAULT_BRANCH__|$_ra_default_branch|g" \
+             "$_ra_contract_template" | ds_write_own "$_ra_path" "$_ra_contract"; then
+        say "re-stamped${_ra_label}: $_ra_path/.clagentic/lite/builder-contract.md" >&2
+        _ra_count=$((_ra_count+1))
+      else
+        _ra_rc=1
+      fi
     fi
   fi
 
@@ -5187,9 +5342,12 @@ _restamp_repo_artifacts() {
   if [ -f "$_ra_cs" ] && grep -q 'managed-by: clagentic' "$_ra_cs" 2>/dev/null; then
     _ra_cs_template="$SHARE_DIR/hook-shims/claude-settings.template"
     if [ -f "$_ra_cs_template" ]; then
-      _stamp_claude_settings "$_ra_cs_template" "$_ra_cs"
-      say "re-stamped${_ra_label}: $_ra_path/.claude/settings.json" >&2
-      _ra_count=$((_ra_count+1))
+      if _stamp_claude_settings "$_ra_cs_template" "$_ra_cs"; then
+        say "re-stamped${_ra_label}: $_ra_path/.claude/settings.json" >&2
+        _ra_count=$((_ra_count+1))
+      else
+        _ra_rc=1
+      fi
     fi
   fi
 
@@ -5203,20 +5361,23 @@ _restamp_repo_artifacts() {
   if [ -n "$_ra_wrapper_dir" ]; then
     # Re-stamp the wrapper notice only in the file(s) that are clagentic-managed;
     # the project table is rebuilt from the pointer file.
-    _instr_sync "$_ra_wrapper_dir" wrapper restamp "$_ra_label"
+    _instr_sync "$_ra_wrapper_dir" wrapper restamp "$_ra_label" || _ra_rc=1
     _ra_count=$((_ra_count+_INSTR_WRITTEN))
     # Re-stamp wrapper .claude/settings.json whenever the pointer exists —
     # independent of whether wrapper CLAUDE.md is managed.  Wrappers enrolled
     # before wrapper CLAUDE.md stamping was introduced have no managed CLAUDE.md
     # but still need hook wiring; gating on CLAUDE.md caused the restamp to be
     # silently skipped for those installs.
-    ENROLL_FORCE=1 _stamp_wrapper_settings "$_ra_wrapper_dir" && {
+    if ENROLL_FORCE=1 _stamp_wrapper_settings "$_ra_wrapper_dir"; then
       say "re-stamped wrapper settings${_ra_label}: $_ra_wrapper_dir/.claude/settings.json" >&2
       _ra_count=$((_ra_count+1))
-    }
+    else
+      _ra_rc=1
+    fi
   fi
 
   printf '%d\n' "$_ra_count"
+  return "$_ra_rc"
 }
 
 # _mgcb_checkpoint STEP_NAME
@@ -5340,6 +5501,8 @@ cmd_update() {
       --refresh-config) REFRESH_CONFIG=1 ;;
     esac
   done
+  ds_git_env_scrub
+  _upd_failed=0
 
   # Migration: ~/.clagentic-lite -> ~/.clagentic/lite
   # Detect old default home and offer to migrate. Only runs when:
@@ -5402,9 +5565,11 @@ cmd_update() {
         [ -f "$_old_dot/$_ef" ] && [ ! -d "$_new_dot" ] && _needs_migrate=1 && break
       done
       if [ "$_needs_migrate" -eq 1 ]; then
-        mkdir -p "$_new_dot"
+        # A linked state folder is reported with the other targets below.
+        ds_state_folder_check "$_mpath" 2>/dev/null || continue
+        ds_mkdir_own "$_mpath" "$_new_dot" || continue
         for _ef in $_EPHEMERAL_FILES; do
-          [ -f "$_old_dot/$_ef" ] && mv "$_old_dot/$_ef" "$_new_dot/$_ef" && \
+          [ -f "$_old_dot/$_ef" ] && ds_mv_own "$_mpath" "$_old_dot/$_ef" "$_new_dot/$_ef" && \
             say "migrated: $_mpath/.clagentic/$_ef -> .clagentic/lite/$_ef"
         done
         # Replace the old per-file .gitignore patterns with the single
@@ -5425,15 +5590,16 @@ cmd_update() {
               awk -v list="$_EPHEMERAL_FILES" '
                 BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) legacy[".clagentic/" a[i]] = 1 }
                 !($0 in legacy) { print }
-              ' "$_gi" > "$_gi_tmp" && cat "$_gi_tmp" > "$_gi"
+              ' "$_gi" > "$_gi_tmp" && ds_write_own "$_mpath" "$_gi" < "$_gi_tmp" \
+                && say "updated .gitignore: removed legacy per-file .clagentic/ patterns" \
+                || _upd_failed=1
               rm -f "$_gi_tmp"
-              say "updated .gitignore: removed legacy per-file .clagentic/ patterns"
             else
               warn "cannot create a temp file; leaving legacy patterns in $_gi"
             fi
           fi
         fi
-        _ensure_ignore_patterns "$_mpath" '.clagentic/lite/'
+        _ensure_ignore_patterns "$_mpath" '.clagentic/lite/' || _upd_failed=1
       fi
     done < "$REGISTRY"
   fi
@@ -5606,15 +5772,35 @@ cmd_update() {
   _restamped=0
   _would_restamp=0           # set when any shim or artifact is out of version
   _would_restamp_artifacts=0 # set only when a CLAUDE.md/settings artifact is out of version
+
+  # A project with a target that cannot be written is left out as a whole.
+  _upd_left_out=""
+  _upd_mode=update
+  [ "$RESTAMP" -eq 1 ] && _upd_mode=restamp
+  while IFS= read -r _rpath; do
+    [ -n "$_rpath" ] && [ -d "$_rpath" ] || continue
+    git -C "$_rpath" rev-parse --git-dir >/dev/null 2>&1 || continue
+    _upd_ok=1
+    _project_targets_check "$_rpath" "$(_instr_kind_of "$_rpath")" "$_upd_mode" || _upd_ok=0
+    _upd_wdir=$(_wrapper_dir_for "$_rpath" || true)
+    if [ -n "$_upd_wdir" ]; then
+      _wrapper_targets_check "$_upd_wdir" "$_upd_mode" || _upd_ok=0
+    fi
+    if [ "$_upd_ok" -eq 0 ]; then
+      warn "update: leaving $_rpath as it is"
+      _upd_left_out="${_upd_left_out}${_rpath}
+"
+      _upd_failed=1
+    fi
+  done < "$REGISTRY"
+
   while IFS= read -r _rpath; do
     [ -z "$_rpath" ] && continue
     [ -d "$_rpath" ] || continue
-    _git_dir=$(git -C "$_rpath" rev-parse --git-dir 2>/dev/null || true)
-    [ -z "$_git_dir" ] && continue
-    case "$_git_dir" in
-      /*) _hd="$_git_dir/hooks" ;;
-      *)  _hd="$_rpath/$_git_dir/hooks" ;;
-    esac
+    printf '%s' "$_upd_left_out" | grep -qxF -- "$_rpath" && continue
+    git -C "$_rpath" rev-parse --git-dir >/dev/null 2>&1 || continue
+    ds_git_dirs "$_rpath" || { _upd_failed=1; continue; }
+    _hd="$DS_GIT_DIR/hooks"
     for _hook in pre-commit pre-push; do
       _hf="$_hd/$_hook"
       _installed_ver=$(shim_version "$_hf")
@@ -5683,7 +5869,7 @@ cmd_update() {
       # Only auto-stamp when --restamp was not passed; if it was, the force
       # pass below handles all repos uniformly (avoids double-stamp).
       if [ "$RESTAMP" -eq 0 ]; then
-        _n=$(_restamp_repo_artifacts "$_rpath" "")
+        _n=$(_restamp_repo_artifacts "$_rpath" "") || _upd_failed=1
         _restamped=$((_restamped+_n))
       fi
     fi
@@ -5718,13 +5904,10 @@ cmd_update() {
     while IFS= read -r _rpath; do
       [ -z "$_rpath" ] && continue
       [ -d "$_rpath" ] || continue
+      printf '%s' "$_upd_left_out" | grep -qxF -- "$_rpath" && continue
       # Re-stamp hook shims unconditionally under --restamp.
-      _rs_git_dir=$(git -C "$_rpath" rev-parse --git-dir 2>/dev/null || true)
-      if [ -n "$_rs_git_dir" ]; then
-        case "$_rs_git_dir" in
-          /*) _rs_hd="$_rs_git_dir/hooks" ;;
-          *)  _rs_hd="$_rpath/$_rs_git_dir/hooks" ;;
-        esac
+      if git -C "$_rpath" rev-parse --git-dir >/dev/null 2>&1 && ds_git_dirs "$_rpath"; then
+        _rs_hd="$DS_GIT_DIR/hooks"
         for _hook in pre-commit pre-push; do
           ENROLL_FORCE=1 stamp_shim "$_hook" "$_rs_hd" && {
             say "re-stamped (--restamp): $_rpath .git/hooks/$_hook"
@@ -5732,12 +5915,13 @@ cmd_update() {
           }
         done
       fi
-      _n=$(_restamp_repo_artifacts "$_rpath" " (--restamp)")
+      _n=$(_restamp_repo_artifacts "$_rpath" " (--restamp)") || _upd_failed=1
       _restamped=$((_restamped+_n))
     done < "$REGISTRY"
   fi
 
   say "update complete (re-stamped $_restamped artifact(s))"
+  return "$_upd_failed"
 }
 
 # _update_report_or_refresh_config

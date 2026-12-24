@@ -2093,6 +2093,7 @@ ds_target_msg() { printf '[clagentic-lite] WARN: %s\n' "$*" 1>&2; }
 # ds_own_path BASE PATH — PATH lies below BASE and no step of it is a link.
 ds_own_path() {
   case "$2" in
+    "$1") return 0 ;;
     "$1"/*) : ;;
     *) ds_target_msg "$2 is not below $1; left alone"; return 1 ;;
   esac
@@ -2197,6 +2198,36 @@ ds_mkdir_own() {
 ds_rm_own() {
   ds_own_path "$1" "$2" || return 1
   if [ "${3:-}" = "-r" ]; then rm -rf -- "$2"; else rm -f -- "$2"; fi
+}
+
+ds_chmod_own() {
+  ds_own_path "$1" "$2" || return 1
+  chmod "$3" "$2"
+}
+
+ds_rmdir_own() {
+  ds_own_path "$1" "$2" || return 1
+  rmdir "$2"
+}
+
+# ds_unlink_own BASE PATH — removes PATH, itself a link or not.
+ds_unlink_own() {
+  ds_own_path "$1" "$(dirname "$2")/." || return 1
+  rm -f -- "$2"
+}
+
+# ds_link_own BASE PATH TARGET — PATH becomes a link to TARGET; a link already
+# there is replaced, never followed.
+ds_link_own() {
+  ds_own_path "$1" "$(dirname "$2")/." || return 1
+  ln -sfn "$3" "$2"
+}
+
+# ds_mv_own BASE FROM TO
+ds_mv_own() {
+  ds_own_path "$1" "$2" || return 1
+  ds_own_path "$1" "$3" || return 1
+  mv "$2" "$3"
 }
 
 # ds_git_dirs REPO — sets DS_GIT_DIR and DS_GIT_COMMON, resolved, when the git
