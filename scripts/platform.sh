@@ -689,7 +689,7 @@ ds_json_field() {
     jq -r --arg f "$FIELD" '.[$f] // empty' 2>/dev/null
     return $?
   elif command -v python3 >/dev/null 2>&1; then
-    python3 -c '
+    python3 -I -c '
 import json, sys
 try:
     obj = json.load(sys.stdin)
@@ -744,7 +744,7 @@ ds_agent_is_builder() {
 # JSON escape sequence.
 ds_json_escape() {
   if command -v python3 >/dev/null 2>&1; then
-    printf '%s' "$1" | python3 -c '
+    printf '%s' "$1" | python3 -I -c '
 import sys, json
 raw = sys.stdin.read()
 # json.dumps produces a quoted string; strip the surrounding quotes.
@@ -906,7 +906,7 @@ ds_offer_install() {
     case "$_OI_REPLY" in
       y|Y|yes|YES)
         # exec the install command; eval needed because hint may be multi-word
-        if eval "$_OI_HINT"; then
+        if (cd / && eval "$_OI_HINT"); then  # from /: nothing of this folder is taken
           printf '  %s installed\n' "$_OI_NAME"
           return 0
         else
@@ -2034,7 +2034,7 @@ ds_resolve_path() {
     _drp_out=$(readlink -f "$1" 2>/dev/null || true)
   fi
   if [ -z "$_drp_out" ] && command -v python3 >/dev/null 2>&1; then
-    _drp_out=$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$1" 2>/dev/null || true)
+    _drp_out=$(python3 -I -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$1" 2>/dev/null || true)
   fi
   printf '%s' "${_drp_out:-$1}"
 }

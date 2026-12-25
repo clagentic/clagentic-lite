@@ -91,7 +91,7 @@ fi
 # repo-scope check. Resolve against REPO_ROOT (the path doesn't have to exist;
 # we just want a canonical absolute form).
 if command -v python3 >/dev/null 2>&1 && [ -n "$REPO_ROOT" ]; then
-  PATH_TARGET=$(python3 -c '
+  PATH_TARGET=$(python3 -I -c '
 import os, sys
 root = sys.argv[1]
 raw = sys.argv[2]

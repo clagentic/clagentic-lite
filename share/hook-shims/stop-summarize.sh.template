@@ -88,7 +88,7 @@ LOCK="$REPO_ROOT/.clagentic/lite/stop-summarize.lock"
     exit 0
   fi
 
-  LAST_TURN=$(python3 - "$TRANSCRIPT" <<'PY' 2>/dev/null
+  LAST_TURN=$(python3 -I - "$TRANSCRIPT" <<'PY' 2>/dev/null
 import json, sys
 last = None
 for line in open(sys.argv[1], errors="replace"):
@@ -192,7 +192,7 @@ PY
     ds_state_folder_check "$REPO_ROOT" || exit 0  # it may have changed by now
     HANDOFF_FILE="$REPO_ROOT/.clagentic/lite/handoff.md"
     HANDOFF_TS=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "unknown")
-    python3 - "$HANDOFF_FILE" "$HANDOFF_TS" "$SESSION_ID" "$SUMMARY" "$LAST_TURN" <<'PY' 2>/dev/null || true
+    python3 -I - "$HANDOFF_FILE" "$HANDOFF_TS" "$SESSION_ID" "$SUMMARY" "$LAST_TURN" <<'PY' 2>/dev/null || true
 import sys, re, os
 
 handoff_file = sys.argv[1]

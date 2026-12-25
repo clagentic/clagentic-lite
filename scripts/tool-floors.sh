@@ -160,8 +160,8 @@ ds_tool_try_upgrade() {
   [ -n "$_dtu_method" ] || return 1
   _dtu_to=$(ds_positive_int_or_warn CLAGENTIC_TOOL_UPGRADE_TIMEOUT_SEC "${CLAGENTIC_TOOL_UPGRADE_TIMEOUT_SEC:-}" 300)
   case "$_dtu_method" in
-    brew) $DS_TIMEOUT_CMD "$_dtu_to" brew upgrade "$_dtu_tool" >/dev/null 2>&1 </dev/null || return 2 ;;
-    pipx) $DS_TIMEOUT_CMD "$_dtu_to" pipx upgrade "$_dtu_tool" >/dev/null 2>&1 </dev/null || return 2 ;;
+    brew) (cd / && $DS_TIMEOUT_CMD "$_dtu_to" brew upgrade "$_dtu_tool") >/dev/null 2>&1 </dev/null || return 2 ;;
+    pipx) (cd / && $DS_TIMEOUT_CMD "$_dtu_to" pipx upgrade "$_dtu_tool") >/dev/null 2>&1 </dev/null || return 2 ;;
     *) return 1 ;;
   esac
   return 0

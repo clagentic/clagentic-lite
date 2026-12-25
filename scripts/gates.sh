@@ -1240,7 +1240,7 @@ _gitleaks_config_declares_rules() {
   # table (or one gitleaks would itself reject as out of place) is
   # correctly NOT treated as extending the default ruleset.
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$_gcdr_file" <<'PYEOF'
+    python3 -I - "$_gcdr_file" <<'PYEOF'
 import re
 import sys
 
@@ -1452,13 +1452,13 @@ _gitleaks_positive_control() {
       _gpc_count=$(jq 'length' "$_gpc_report" 2>/dev/null || echo 0)
       _gpc_rule_ids=$(jq -r '[.[].RuleID] | unique | join(",")' "$_gpc_report" 2>/dev/null || echo "")
     elif command -v python3 >/dev/null 2>&1; then
-      _gpc_count=$(python3 -c 'import json,sys
+      _gpc_count=$(python3 -I -c 'import json,sys
 try:
     d = json.load(open(sys.argv[1]))
     print(len(d) if isinstance(d, list) else 0)
 except Exception:
     print(0)' "$_gpc_report" 2>/dev/null || echo 0)
-      _gpc_rule_ids=$(python3 -c 'import json,sys
+      _gpc_rule_ids=$(python3 -I -c 'import json,sys
 try:
     d = json.load(open(sys.argv[1]))
     ids = sorted({f.get("RuleID","") for f in d if isinstance(f, dict) and f.get("RuleID")})
@@ -2101,7 +2101,7 @@ osv_json_blockers() {
     ' "$FILE" 2>/dev/null)
     if [ -z "$R" ]; then echo 99; else echo "$R"; fi
   elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$FILE" "$MIN_SCORE" <<'PY'
+    python3 -I - "$FILE" "$MIN_SCORE" <<'PY'
 import json, sys
 try:
     data = json.load(open(sys.argv[1]))
@@ -4318,7 +4318,7 @@ _invariant_feed_append() {
   _ifa_statement=$(_llm_field_sanitize "$_ifa_statement")
 
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$_ifa_file" "$_ifa_id" "$_ifa_category" "$_ifa_srcfile" "$_ifa_statement" "$(_invariant_feed_max_lines)" <<'PYEOF'
+    python3 -I - "$_ifa_file" "$_ifa_id" "$_ifa_category" "$_ifa_srcfile" "$_ifa_statement" "$(_invariant_feed_max_lines)" <<'PYEOF'
 import json, sys
 
 path, new_id, category, srcfile, statement, max_n = sys.argv[1:7]
@@ -5141,7 +5141,7 @@ _stamp_envelope() {
     fi
   elif command -v python3 >/dev/null 2>&1; then
     _se_tmp=$(mktemp -t clagentic-review-stamp.XXXXXX)
-    if python3 - "$_se_file" "$_se_sha" "$_se_tmp" <<'PYEOF' 2>/dev/null
+    if python3 -I - "$_se_file" "$_se_sha" "$_se_tmp" <<'PYEOF' 2>/dev/null
 import json, sys
 try:
     with open(sys.argv[1]) as f:
@@ -5167,7 +5167,7 @@ _review_chunks_degraded() {
   if command -v jq >/dev/null 2>&1; then
     jq -r '.chunks_degraded // 0' "$_rcd_file" 2>/dev/null || echo 0
   elif command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("chunks_degraded",0))' \
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("chunks_degraded",0))' \
       "$_rcd_file" 2>/dev/null || echo 0
   else
     echo 0
@@ -5180,7 +5180,7 @@ _review_chunks_total() {
   if command -v jq >/dev/null 2>&1; then
     jq -r '.chunks // 0' "$_rct_file" 2>/dev/null || echo 0
   elif command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("chunks",0))' \
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("chunks",0))' \
       "$_rct_file" 2>/dev/null || echo 0
   else
     echo 0
@@ -5253,7 +5253,7 @@ _llm_output_is_degraded() {
       if command -v jq >/dev/null 2>&1; then
         jq -e '.degraded == true' "$_lod_file" >/dev/null 2>&1
       elif command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("degraded") is True else 1)' "$_lod_file" 2>/dev/null
+        python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("degraded") is True else 1)' "$_lod_file" 2>/dev/null
       else
         return 0
       fi
@@ -5348,7 +5348,7 @@ _llm_degraded_cause() {
   if command -v jq >/dev/null 2>&1; then
     _ldc_cause=$(jq -r '.cause // "infra"' "$_ldc_file" 2>/dev/null || echo "infra")
   elif command -v python3 >/dev/null 2>&1; then
-    _ldc_cause=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("cause") or "infra")' "$_ldc_file" 2>/dev/null || echo "infra")
+    _ldc_cause=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("cause") or "infra")' "$_ldc_file" 2>/dev/null || echo "infra")
   else
     _ldc_cause="infra"
   fi
@@ -5981,7 +5981,7 @@ _mg_summary_stale_flag() {
   if command -v jq >/dev/null 2>&1; then
     _mssf_out=$(jq -r '.stale_payload // "false"' "$1" 2>/dev/null || echo "false")
   elif command -v python3 >/dev/null 2>&1; then
-    _mssf_out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(str(d.get("stale_payload","false")).lower())' "$1" 2>/dev/null || echo "false")
+    _mssf_out=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(str(d.get("stale_payload","false")).lower())' "$1" 2>/dev/null || echo "false")
   fi
   printf '%s' "${_mssf_out:-false}"
 }
@@ -6163,7 +6163,7 @@ cmd_merge_gate() {
       if command -v jq >/dev/null 2>&1; then
         _mg_summary_sha=$(jq -r '.review_sha // .review._clagentic_diff_sha // ""' "$IN" 2>/dev/null || echo "")
       elif command -v python3 >/dev/null 2>&1; then
-        _mg_summary_sha=$(python3 -c '
+        _mg_summary_sha=$(python3 -I -c '
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -6305,8 +6305,8 @@ except Exception:
     _mg_class=$(jq -r '.resolved_change_class // ""' "$IN" 2>/dev/null || echo "")
     _mg_class_downgraded=$(jq -r '.adversarial_downgraded_by_class_count // 0' "$IN" 2>/dev/null || echo 0)
   elif command -v python3 >/dev/null 2>&1; then
-    _mg_class=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d.get("resolved_change_class"); print(v if v else "")' "$IN" 2>/dev/null || echo "")
-    _mg_class_downgraded=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("adversarial_downgraded_by_class_count",0))' "$IN" 2>/dev/null || echo 0)
+    _mg_class=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d.get("resolved_change_class"); print(v if v else "")' "$IN" 2>/dev/null || echo "")
+    _mg_class_downgraded=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("adversarial_downgraded_by_class_count",0))' "$IN" 2>/dev/null || echo 0)
   fi
   case "$_mg_class_downgraded" in ''|*[!0-9]*) _mg_class_downgraded=0 ;; esac
   _mg_class_suffix=""
@@ -6329,7 +6329,7 @@ except Exception:
   if command -v jq >/dev/null 2>&1; then
     DECISION=$(jq -r '.decision // "unknown"' "$OUT" 2>/dev/null)
   elif command -v python3 >/dev/null 2>&1; then
-    DECISION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("decision","unknown"))' "$OUT" 2>/dev/null)
+    DECISION=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("decision","unknown"))' "$OUT" 2>/dev/null)
   fi
   case "$DECISION" in
     approve)
@@ -6477,7 +6477,7 @@ EOF
     return 0
   fi
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c '
+    python3 -I -c '
 import json, sys
 raw = sys.argv[1]
 try:
@@ -6755,7 +6755,7 @@ _read_deterministic_gates() {
         if command -v jq >/dev/null 2>&1; then
           _rdg_entry=$(jq -cn --arg o "$_rdg_outcome" --arg d "$_rdg_details" --argjson nc "$_rdg_no_coverage" '{"outcome": $o, "details": $d, "no_coverage": $nc}')
         elif command -v python3 >/dev/null 2>&1; then
-          _rdg_entry=$(python3 -c 'import json,sys; print(json.dumps({"outcome": sys.argv[1], "details": sys.argv[2], "no_coverage": sys.argv[3] == "true"}))' "$_rdg_outcome" "$_rdg_details" "$_rdg_no_coverage")
+          _rdg_entry=$(python3 -I -c 'import json,sys; print(json.dumps({"outcome": sys.argv[1], "details": sys.argv[2], "no_coverage": sys.argv[3] == "true"}))' "$_rdg_outcome" "$_rdg_details" "$_rdg_no_coverage")
         else
           # No JSON encoder to safely build the entry -- degrade this gate's
           # field to null rather than risk unescaped interpolation; the
@@ -6906,7 +6906,7 @@ _manifest_set_gate() {
       rm -f "$_msg_tmp"
     fi
   elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$_msg_manifest" "$_msg_gate" "$_msg_outcome" "$_msg_path" "$_msg_brand" \
+    python3 -I - "$_msg_manifest" "$_msg_gate" "$_msg_outcome" "$_msg_path" "$_msg_brand" \
       "$_msg_model" "$_msg_fallback" "$_msg_exit_class" "$_msg_details" <<'PYEOF' 2>/dev/null
 import json, sys
 path, gate, outcome, ptype, brand, model, fallback_raw, exit_class, details = sys.argv[1:10]
@@ -6964,7 +6964,7 @@ _manifest_finalize() {
       rm -f "$_mf_tmp"
     fi
   elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$_mf_manifest" "$_mf_declared" <<'PYEOF' 2>/dev/null
+    python3 -I - "$_mf_manifest" "$_mf_declared" <<'PYEOF' 2>/dev/null
 import json, sys
 path, declared = sys.argv[1], sys.argv[2]
 try:
@@ -7048,7 +7048,7 @@ _manifest_llm_provenance() {
     return 0
   fi
 
-  printf '%s\n' "$_mlp_rows" | python3 -c '
+  printf '%s\n' "$_mlp_rows" | python3 -I -c '
 import sys, json
 
 path = ""
@@ -7157,7 +7157,7 @@ _manifest_is_complete() {
   if command -v jq >/dev/null 2>&1; then
     [ "$(jq -r '.complete // false' "$_mic_manifest" 2>/dev/null)" = "true" ]
   elif command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import json,sys
+    python3 -I -c 'import json,sys
 try:
     d = json.load(open(sys.argv[1]))
     sys.exit(0 if d.get("complete") is True else 1)
@@ -7183,7 +7183,7 @@ _render_gate_manifest_lines() {
   [ -f "$_rgml_manifest" ] || return 1
 
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$_rgml_manifest" <<'PYEOF'
+    python3 -I - "$_rgml_manifest" <<'PYEOF'
 import json, sys
 
 path = sys.argv[1]
@@ -7307,7 +7307,7 @@ build_gate_summary() {
         if command -v jq >/dev/null 2>&1; then
           _rv_sha=$(jq -r '._clagentic_diff_sha // ""' "$RV" 2>/dev/null || echo "")
         elif command -v python3 >/dev/null 2>&1; then
-          _rv_sha=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("_clagentic_diff_sha",""))' "$RV" 2>/dev/null || echo "")
+          _rv_sha=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("_clagentic_diff_sha",""))' "$RV" 2>/dev/null || echo "")
         fi
         # File exists: stale if stamp is empty (pre-feature file) OR stamp mismatches.
         if [ -z "$_rv_sha" ]; then
@@ -7825,7 +7825,7 @@ cmd_audit_vocab_lint() {
     return 0
   fi
 
-  python3 - "$_cavl_file" <<'PYEOF'
+  python3 -I - "$_cavl_file" <<'PYEOF'
 import re
 import sys
 

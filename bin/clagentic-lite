@@ -64,7 +64,7 @@ _bootstrap_resolve_self() {
   fi
 
   if command -v python3 >/dev/null 2>&1; then
-    _brs_py=$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$_brs_target" 2>/dev/null)
+    _brs_py=$(python3 -I -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$_brs_target" 2>/dev/null)
     if [ -n "$_brs_py" ]; then
       _BOOTSTRAP_SELF="$_brs_py"
       _BOOTSTRAP_SELF_METHOD="python3 os.path.realpath"
@@ -381,7 +381,7 @@ ds_realpath() {
   if command -v realpath >/dev/null 2>&1; then
     realpath "$1" 2>/dev/null || printf '%s' "$1"
   elif command -v python3 >/dev/null 2>&1; then
-    python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$1" 2>/dev/null
+    python3 -I -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$1" 2>/dev/null
   else
     # POSIX fallback: cd to dir, print pwd + basename.
     _rp_dir="$(dirname "$1")"
@@ -6201,7 +6201,7 @@ cmd_export() {
   fi
 
   # serialize memory rows to JSON via python3
-  _mem_json=$(python3 -c "
+  _mem_json=$(python3 -I -c "
 import sqlite3, json, sys
 db = sqlite3.connect(sys.argv[1])
 rows = db.execute(
@@ -6213,7 +6213,7 @@ db.close()
 " "$_mem_db" 2>/dev/null) || _mem_json='[]'
 
   # serialize gate_runs rows to JSON via python3
-  _gates_json=$(python3 -c "
+  _gates_json=$(python3 -I -c "
 import sqlite3, json, sys
 db = sqlite3.connect(sys.argv[1])
 rows = db.execute(
@@ -6223,7 +6223,7 @@ print(json.dumps([{'ts': r[0], 'gate': r[1], 'outcome': r[2], 'details': r[3]} f
 db.close()
 " "$_audit_db" 2>/dev/null) || _gates_json='[]'
 
-  _export_ts=$(python3 -c "import datetime; print(datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'))" 2>/dev/null) || _export_ts="unknown"
+  _export_ts=$(python3 -I -c "import datetime; print(datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'))" 2>/dev/null) || _export_ts="unknown"
 
   say "export: writing $_export_output"
 
