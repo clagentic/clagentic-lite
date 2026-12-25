@@ -1598,16 +1598,21 @@ class TestProjectWritesGoThroughThePrimitive(unittest.TestCase):
         self.assertEqual(_find_direct_project_writes(good), [])
 
     def test_the_check_stands_before_the_first_write(self):
-        rows = [(rel, 'ds_state_folder_check "$REPO_ROOT"', r'(?m)^[^#]*(?:\bmkdir |>>? *"\$(?:LOCK|AUDIT_DB)"|sqlite3 )')
-                for rel in ("scripts/gates.sh", "scripts/memory.sh", "scripts/llm-client.sh",
-                            "share/hook-shims/stop-summarize.sh.template",
-                            "share/hook-shims/post-tool-nudge.sh.template")]
-        for rel, check, write in rows:
+        # A script checks at its top level, before any write made there; a hook
+        # checks before its first write.
+        for rel in ("scripts/gates.sh", "scripts/memory.sh", "scripts/llm-client.sh"):
             with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
                 text = f.read()
-                at = text.index(check)
-                first = re.search(write, text[text.index('REPO_ROOT='):])
-                self.assertLess(at, text.index('REPO_ROOT=') + first.start())
+                check = re.search(r'(?m)^ds_state_folder_check "\$REPO_ROOT"', text)
+                self.assertIsNotNone(check)
+                self.assertIsNone(re.search(r'(?m)^(?:mkdir|sqlite3) ', text[:check.start()]))
+        for rel in ("share/hook-shims/stop-summarize.sh.template",
+                    "share/hook-shims/post-tool-nudge.sh.template"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                text = f.read()
+                first = re.search(
+                    r'(?m)^[^#\n]*(?:\bmkdir |>>? *"\$(?:LOCK|AUDIT_DB)"|sqlite3 )', text)
+                self.assertLess(text.index('ds_state_folder_check "$REPO_ROOT"'), first.start())
         with open(os.path.join(TOOL_HOME, "scripts", "platform.sh")) as f:
             body = f.read().split("\nds_audit_log() {", 1)[1].split("\n}", 1)[0]
         self.assertLess(body.index("ds_state_folder_link"), body.index("ds_sqlite3 "))

@@ -41,8 +41,14 @@ def _write(path, text):
         f.write(text)
 
 
+def _folder_modes(root):
+    return {base: stat.S_IMODE(os.stat(base).st_mode) for base, _d, _f in os.walk(root)}
+
+
 def _snapshot(root, skip=()):
     found = {}
+    if os.path.isdir(root):
+        found[root] = ("dir", stat.S_IMODE(os.lstat(root).st_mode))
     for base, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if os.path.join(base, d) not in skip]
         for name in dirs + files:
@@ -73,6 +79,8 @@ class _Project:
         _write(os.path.join(self.outside, "dir", "keep"), "keep\n")
         _write(os.path.join(self.outside, "dir", "lite", "data"), "keep\n")
         _write(os.path.join(self.outside, "plain", "settings.json"), "{}\n")
+        for folder in _folder_modes(self.outside):
+            os.chmod(folder, 0o700)
         self.env = {
             "PATH": case.bin, "HOME": self.home, "CLAGENTIC_LITE_HOME": case.tool,
             "CLAGENTIC_SKIP_UPDATE_ALERT": "1", "GIT_CONFIG_NOSYSTEM": "1",
@@ -372,7 +380,9 @@ class TestProjectWriteTargets(unittest.TestCase):
 
     def assert_refused(self, p, argv, named, env):
         before, inside = p.outside_state(), _snapshot(p.repo)
+        modes = _folder_modes(p.outside)
         rc, out = p.run(*argv, **env)
+        self.assertEqual(_folder_modes(p.outside), modes, out)
         self.assertEqual(p.outside_state(), before, out)
         self.assertNotEqual(rc, 0, out)
         self.assertIn(named, out)
