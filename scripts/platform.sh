@@ -2383,15 +2383,15 @@ ds_claude_setting_flags() {
   printf '%s' '--setting-sources user'
 }
 
-ds_may_open_databases() { ds_enrolled "$1" || ds_databases_check "$1"; }
+ds_may_open_databases() { ds_enrolled "$1" || { ds_state_folder_check "$1" && ds_databases_check "$1"; }; }
 
 # ds_git_ls_files DIR ARG... — ls-files with core.fsmonitor off. A git that knows
 # GIT_NO_LAZY_FETCH starts no fetch; an older git is refused every transport and
 # is given no bundle.
 ds_git_ls_files() { _dgl_d="$1"; shift; GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=_ git -C "$_dgl_d" -c core.fsmonitor=false -c fetch.bundleURI= ls-files "$@"; }
 
-# ds_databases_check ROOT — false, saying why, when a database of ROOT came with
-# the repository: one with a side file beside it, or one that git tracks.
+# ds_databases_check ROOT — false, saying why, when a database of ROOT has a side
+# file beside it, is tracked by git or, where there is no git, is another user's.
 ds_databases_check() {
   _dbc_bad=0
   for _dbc_s in journal wal shm; do
@@ -2410,7 +2410,15 @@ ds_databases_check() {
   _dbc_r="${_dbc_r%??}"
   _dbc_g="$_dbc_r"
   while [ ! -e "$_dbc_g/.git" ]; do
-    [ -n "$_dbc_g" ] || return "$_dbc_bad"
+    if [ -z "$_dbc_g" ]; then  # no git here to ask whose folder it is
+      [ -e "$1/.clagentic" ] || return "$_dbc_bad"
+      # As git answers it: root also takes what its sudo caller owns.
+      _dbc_u=$(id -u) && _dbc_w="$_dbc_u" && { [ "$_dbc_u" != 0 ] || _dbc_w="${SUDO_UID:-0}"; } \
+        && _dbc_o=$(find "$1/.clagentic" -maxdepth 2 ! -user "$_dbc_u" ! -user "$_dbc_w" 2>/dev/null) \
+        && [ -z "$_dbc_o" ] && return "$_dbc_bad"
+      ds_target_msg "$1/.clagentic belongs to another user, or its owner cannot be read; its databases are not opened"
+      return 1
+    fi
     _dbc_g="${_dbc_g%/*}"
   done
   _dbc_b="${_dbc_r#"$_dbc_g"}"; _dbc_b="${_dbc_b#/}"

@@ -2709,7 +2709,7 @@ _stamp_wrapper_settings() {
       _sws_said="added .claude/ to $_sws_gi"
       [ -f "$_sws_gi" ] || _sws_said="created $_sws_gi with .claude/ pattern"
       ds_write_from own "$_sws_wrapper" "$_sws_gi" "" \
-        _with_appended "$_sws_gi" '.claude/\n' || return 1
+        _with_ignore_line "$_sws_gi" '.claude/' || return 1
       say "$_sws_said" >&2
     fi
   fi
@@ -5610,9 +5610,10 @@ cmd_update() {
         _project_targets_check "$_mpath" "$(_instr_kind_of "$_mpath")" migrate \
           || { _upd_failed=1; continue; }
         ds_mkdir_own "$_mpath" "$_new_dot" || { _upd_failed=1; continue; }
+        _mig_left=0
         for _ef in $_EPHEMERAL_FILES; do
           [ -f "$_old_dot/$_ef" ] || continue
-          ds_mv_own "$_mpath" "$_old_dot/$_ef" "$_new_dot/$_ef" || { _upd_failed=1; continue; }
+          ds_mv_own "$_mpath" "$_old_dot/$_ef" "$_new_dot/$_ef" || { _upd_failed=1; _mig_left=1; continue; }
           say "migrated: $_mpath/.clagentic/$_ef -> .clagentic/lite/$_ef"
         done
         # Replace the old per-file .gitignore patterns with the single
@@ -5621,7 +5622,8 @@ cmd_update() {
         # The blanket goes where _ensure_ignore_patterns decides and is added
         # only when neither .gitignore nor info/exclude already has it.
         _gi="$_mpath/.gitignore"
-        if [ -f "$_gi" ] && ! grep -qxF '.clagentic/' "$_gi" 2>/dev/null; then
+        # A file that could not be moved keeps its old line.
+        if [ "$_mig_left" -eq 0 ] && [ -f "$_gi" ] && ! grep -qxF '.clagentic/' "$_gi" 2>/dev/null; then
           _has_legacy=$(awk -v list="$_EPHEMERAL_FILES" '
             BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) legacy[".clagentic/" a[i]] = 1 }
             ($0 in legacy) { found = 1 }
