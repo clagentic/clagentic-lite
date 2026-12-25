@@ -2350,6 +2350,13 @@ ds_enrolled() (
     && ds_registered "${DS_GIT_COMMON%/.git}"
 )
 
+# ds_claude_setting_flags — outside an enrolled project claude is started without
+# the folder's own settings. A claude that does not know the switch fails.
+ds_claude_setting_flags() {
+  _dcf_r=$(ds_git_env_scrub; ds_repo_root)
+  [ -n "$_dcf_r" ] && ds_enrolled "$_dcf_r" || printf '%s' '--setting-sources user'
+}
+
 ds_may_open_databases() { ds_enrolled "$1" || ds_databases_check "$1"; }
 
 # ds_databases_check ROOT — false, saying why, when a database of ROOT came with

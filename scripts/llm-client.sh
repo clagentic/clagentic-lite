@@ -1238,13 +1238,13 @@ invoke_claude() {
     # shellcheck disable=SC2086
     ( unset CLAUDE_CODE_SESSION_ID
       cat "$INPUT_FILE" | $DS_TIMEOUT_CMD "$CALL_TIMEOUT" $CLAUDE_ROUTER_ENV_ENSURE claude --print $OUTPUT_FORMAT_FLAG $BARE_FLAG --model "$MODEL" \
-        $SYSTEM_PROMPT_FLAG "$(cat "$PROMPT_FILE")" $TOOLS_FLAGS ) \
+        $SYSTEM_PROMPT_FLAG "$(cat "$PROMPT_FILE")" $TOOLS_FLAGS $(ds_claude_setting_flags) ) \
       > "$OUTPUT_FILE" 2> "$ERR_FILE" || _claude_exit=$?
   else
     # shellcheck disable=SC2086
     ( unset CLAUDE_CODE_SESSION_ID
       cat "$INPUT_FILE" | $DS_TIMEOUT_CMD "$CALL_TIMEOUT" $CLAUDE_ROUTER_ENV_ENSURE claude --print $OUTPUT_FORMAT_FLAG $BARE_FLAG \
-        $SYSTEM_PROMPT_FLAG "$(cat "$PROMPT_FILE")" $TOOLS_FLAGS ) \
+        $SYSTEM_PROMPT_FLAG "$(cat "$PROMPT_FILE")" $TOOLS_FLAGS $(ds_claude_setting_flags) ) \
       > "$OUTPUT_FILE" 2> "$ERR_FILE" || _claude_exit=$?
   fi
   EXIT_CODE=$_claude_exit

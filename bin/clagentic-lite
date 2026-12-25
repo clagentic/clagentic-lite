@@ -4735,7 +4735,7 @@ $_parent"
         # since the flag is a no-op if `claude --print` in fact never
         # touches the terminal.
         CLAGENTIC_DISABLE_RECALL=1 \
-          $DS_TIMEOUT_FOREGROUND_CMD "$_llm_probe_timeout" claude --print "ping" \
+          $DS_TIMEOUT_FOREGROUND_CMD "$_llm_probe_timeout" claude $(ds_claude_setting_flags) --print "ping" \
           > "$_probe_out" 2> "$_probe_err" && _probe_ok=1 || true
         ;;
       codex)
