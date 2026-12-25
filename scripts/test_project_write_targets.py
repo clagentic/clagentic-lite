@@ -969,7 +969,7 @@ class TestProjectWriteTargets(unittest.TestCase):
         helper = {"CLAGENTIC_ROUTER_URL": "http://127.0.0.1:1", "CLAGENTIC_ROUTER_TOKEN": "x",
                   "CLAGENTIC_ROUTER_USE_API_KEY_HELPER": "1"}
         for enrolled in (False, True):
-            p = _Project(self, files=modules + [(".gitleaks.toml", 'title = "x"\n')])
+            p = _Project(self, files=modules + [(".gitleaks.toml", "[extend]\nuseDefault = true\n")])
             if enrolled:
                 for argv in (["enroll", p.repo], ["remember", "n"], ["gates", "init"]):
                     rc, out = self.program(p, p.repo, argv)
@@ -991,7 +991,8 @@ class TestProjectWriteTargets(unittest.TestCase):
                         self.assertEqual(rc, 0, out)
 
     def test_claude_reads_project_settings_only_where_enrolled(self):
-        record = 'printf "%s\\n" "$*" >> "$HOME/claude-args"\n'
+        # One line per call, whatever the arguments hold.
+        record = '{ printf "%s " "$@" | tr "\\n" " "; echo; } >> "$HOME/claude-args"\n'
         unknown = record + 'echo "error: unknown option --setting-sources" >&2; exit 1\n'
         review = {"CLAGENTIC_REVIEWER_CMD": "claude"}
         client = os.path.join(self.tool, "scripts", "llm-client.sh")
@@ -1033,7 +1034,8 @@ class TestProjectWriteTargets(unittest.TestCase):
             os.chmod(os.path.join(folder, name), 0o755)
         env = dict(p.env, PATH=folder + os.pathsep + self.bin)
         script = ('. "$1/scripts/platform.sh"; . "$1/scripts/tool-floors.sh"; '
-                  'ds_tool_try_upgrade pipx semgrep 5; ds_tool_try_upgrade brew gitleaks 5; '
+                  'ds_tool_install_method() { printf %s "$m"; }; '
+                  'm=pipx ds_tool_try_upgrade semgrep; m=brew ds_tool_try_upgrade gitleaks; '
                   'ds_offer_install nosuchtool "pipx install x" "pipx install x"')
         master, slave = pty.openpty()
         try:
