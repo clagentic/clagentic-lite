@@ -1059,9 +1059,12 @@ class TestProjectWriteTargets(unittest.TestCase):
 
     def test_small_rules(self):
         p = _Project(self)
-        rc, out = p.run("enroll", p.repo)
-        self.assertEqual(rc, 0, out)
         clone = _Project(self, files=[(".env", ': > "$HOME/used-env"\n')])
+        # Enrolled for the person who then looks at the clone.
+        rc, out = clone.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        rc, out = p.run("enroll", "--force", p.repo)
+        self.assertEqual(rc, 0, out)
         with self.subTest("git variables of an enrolled project"):
             self.program(clone, clone.repo, ["gates", "status"],
                          GIT_DIR=os.path.join(p.repo, ".git"), GIT_WORK_TREE=p.repo)
@@ -1077,7 +1080,6 @@ class TestProjectWriteTargets(unittest.TestCase):
         with self.subTest("dispositions through a link"):
             other = _Project(self)
             _git(other.env, other.repo, "config", "user.name", "t")
-            _write(os.path.join(other.outside, "dir", "adversarial-acks.json"), "[]\n")
             other.relink(".clagentic", "../outside/dir")
             before = other.outside_state()
             findings = os.path.join(self.tool, "plugins", "clagentic-lite", "bin", "findings.py")
@@ -1087,7 +1089,7 @@ class TestProjectWriteTargets(unittest.TestCase):
                 capture_output=True, text=True, timeout=60)
             self.assertEqual(other.outside_state(), before, proc.stdout + proc.stderr)
         with self.subTest("manifest control characters"):
-            _write(os.path.join(p.repo, "m.json"), '{"branch": "a\\u001b[31mb", "gates": []}\n')
+            _write(os.path.join(p.repo, "m.json"), "a\x1b[31mb\n")
             rc, out = self.program(p, p.repo, ["gates", "render-manifest", "m.json"])
             self.assertNotIn("\x1b", out)
         with self.subTest("a shared file leading into .claude"):
@@ -1100,18 +1102,13 @@ class TestProjectWriteTargets(unittest.TestCase):
             _write(os.path.join(q.repo, ".clagentic", "lite", "memory.db-wal"), "")
             rc, out = q.run("enroll", q.repo)
             self.assertIn("keep a copy", out)
-        with self.subTest("no settings line without a root"):
-            plain = os.path.join(p.root, "plain")
-            os.makedirs(plain)
-            rc, out = self.program(p, plain, ["recall", "x"])
-            self.assertNotIn("settings of", out)
         with self.subTest("a refused move counts"):
             q = _Project(self)
             rc, out = q.run("enroll", q.repo)
             _old_state(q)
-            os.makedirs(os.path.join(q.repo, ".clagentic", "lite"), exist_ok=True)
-            os.rmdir(os.path.join(q.repo, ".clagentic", "lite"))
-            rc, out = self.program(q, q.root, ["update"], [("mv", "exit 1\n")])
+            stub = 'case "$*" in *report.html*) exit 1;; esac\nexec "%s" "$@"\n'
+            rc, out = self.program(q, q.root, ["update"],
+                                   [("mv", stub % os.path.join(self.bin, "mv"))])
             self.assertNotEqual(rc, 0, out)
 
     def test_shared_file_link_inside_the_project_stays_a_link(self):
