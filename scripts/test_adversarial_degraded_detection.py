@@ -384,7 +384,7 @@ class TestGateSummaryDegradedNoToolFallback(unittest.TestCase):
     def _no_json_tool_path(self, dest_bin_dir):
         for name in ("sh", "dirname", "cat", "head", "grep", "git", "mkdir",
                      "sed", "date", "sqlite3", "mktemp", "printf", "rm",
-                     "cut", "tr", "uname", "basename", "stat", "find", "id", "wc"):
+                     "cut", "tr", "uname", "basename", "stat", "find", "id", "wc", "awk"):
             real = shutil.which(name)
             if real:
                 os.symlink(real, os.path.join(dest_bin_dir, name))

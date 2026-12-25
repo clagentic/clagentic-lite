@@ -387,7 +387,7 @@ class TestClaudeCallSitesWithInheritedStdinUseForegroundVariant(unittest.TestCas
         with open(os.path.join(TOOL_HOME, "bin", "clagentic-lite")) as f:
             content = f.read()
         self.assertIn(
-            '$DS_TIMEOUT_FOREGROUND_CMD "$_llm_probe_timeout" claude --print "ping"',
+            '$DS_TIMEOUT_FOREGROUND_CMD "$_llm_probe_timeout" claude $(ds_claude_setting_flags) --print "ping"',
             content,
             "doctor's LLM CLI auth probe's `claude --print \"ping\"` call "
             "(inherited stdin, run from an interactive command) must use "
@@ -398,7 +398,7 @@ class TestClaudeCallSitesWithInheritedStdinUseForegroundVariant(unittest.TestCas
         # present anywhere in the file -- proves this is a real fix, not
         # merely an additional correct line coexisting with a stale one.
         self.assertNotIn(
-            '$DS_TIMEOUT_CMD "$_llm_probe_timeout" claude --print "ping"',
+            '$DS_TIMEOUT_CMD "$_llm_probe_timeout" claude',
             content,
             "the pre-audit DS_TIMEOUT_CMD-bound form of this call is still "
             "present -- the fix did not fully replace it",
