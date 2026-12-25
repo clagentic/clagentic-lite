@@ -560,12 +560,12 @@ class TestBleedReadsEveryListedFile(unittest.TestCase):
     def test_odd_names(self):
         for word, code, outcome in ((_MARKER + "\n", 1, "block"), ("clean\n", 0, "pass")):
             work, home = self._repo()
-            _git(work, "checkout", "-q", "-b", "feature")
             for name in _ODD_NAMES + ("zz_plain",):
                 _stage(work, name, "clean\n" if name == "zz_plain" else word)
             for scope, mode, args in (("staged", "bleed", ()), ("ship", "ship", ()),
                                       ("branch", "bleed", ()), ("full", "bleed", ("--full-scan",))):
                 if scope == "branch":
+                    _git(work, "checkout", "-q", "-b", "feature")
                     _git(work, "commit", "-q", "-m", "names")
                 with self.subTest(scope=scope, outcome=outcome):
                     result, row = self._gate(work, home, mode, *args)
@@ -608,15 +608,37 @@ class TestBleedReadsEveryListedFile(unittest.TestCase):
 _GATES = ("bleed", "secrets", "deps", "sast", "review", "adversarial", "merge-gate")
 _OLD_LINE = "secrets,deps,sast,review,adversarial,merge-gate"
 # bleed runs for real; the gates that need a scanner or a model are stand-ins.
+# DURING is what somebody else does while the gates run.
 _SHIP = """. "$0"; ds_load_env
 cmd_secrets() { :; }; cmd_deps() { :; }; cmd_sast() { :; }
-cmd_review() { :; }; cmd_adversarial() { :; }; cmd_merge_gate() { :; }
+cmd_review() { :; }; cmd_adversarial() { :; }; cmd_merge_gate() { eval "${DURING:-}"; }
 cmd_ship
 """
 _SHIPPED = object()  # keep the line of the settings file init writes
 
+def _then_stage(*git_args):
+    def setup(work):
+        if git_args:
+            _git(work, *git_args)
+        else:
+            _stage(work, "zz_clean")
+    return setup
+
+
+def _on_default_branch(work):
+    _git(work, "checkout", "-q", "main")
+    _stage(work, "zz_clean")
+
+
+def _staged_question_fails(work):
+    _listing_fails('"diff --cached --quiet"')(work, "")
+
+
+_REFUSED = ("commit it or unstage it",)
+_MOVED = ("HEAD or the branch changed",)
+
 # (label, where the list is set, list, blocked word committed?, exit code,
-#  gates left out, texts in the output)
+#  gates left out, texts in the output[, what differs around the run])
 _LISTS = [
     ("fresh settings, blocked word", "global", _SHIPPED, True, 1, (), ("BLOCKED at internal-bleed",)),
     ("old shipped line", "global", _OLD_LINE, False, 0, (), ("bleed now runs too", "all blocking gates passed")),
@@ -642,6 +664,31 @@ _LISTS = [
      ("bleed", "deps", "sast", "adversarial", "merge-gate"), ()),
     ("no setting", "env", None, False, 0, (), ("all blocking gates passed",)),
     ("empty setting", "env", "", False, 0, (), ("all blocking gates passed",)),
+    ("staged file over a committed word", "env", None, True, 1, (), _REFUSED,
+     {"before": _then_stage(), "early": True}),
+    ("staged deletion over a committed word", "env", None, True, 1, (), _REFUSED,
+     {"before": _then_stage("rm", "-q", "gone"), "early": True}),
+    ("staged rename over a committed word", "env", None, True, 1, (), _REFUSED,
+     {"before": _then_stage("mv", "gone", "moved"), "early": True}),
+    ("git cannot tell what is staged", "env", None, False, 1, (), ("git cannot tell",),
+     {"before": _staged_question_fails, "early": True}),
+    ("edits not staged, nothing changed meanwhile", "env", None, False, 0, (), ("all blocking gates passed",),
+     {"before": lambda work: _put(work, "gone", "edited\n")}),
+    ("staged on the default branch", "env", None, False, 0, (), ("not pushing",),
+     {"before": _on_default_branch, "pushed": False}),
+    ("commit made while a gate runs", "env", None, False, 1, (), _MOVED,
+     {"during": "git commit -q --allow-empty -m meanwhile"}),
+    ("branch switched while a gate runs", "env", None, False, 1, (), _MOVED,
+     {"during": "git checkout -q -b other"}),
+    ("same commit on another branch, then a later gate row", "env", None, False, 1, (), _MOVED,
+     {"during": "git checkout -q -b other && cmd_log_run merge-gate pass x"}),
+    ("default branch at the start, feature branch at the end", "env", None, False, 0, (), ("not pushing",),
+     {"before": _on_default_branch, "during": "git checkout -q feature && cmd_log_run merge-gate pass x",
+      "pushed": False}),
+    ("the branch from the start is pushed and named", "env", None, False, 0, (), (),
+     {"during": "cmd_log_run merge-gate pass x", "row": "pushed feature"}),
+    ("file staged while a gate runs", "env", None, False, 0, (), ("all blocking gates passed",),
+     {"during": "echo late > late && git add late"}),
 ]
 
 
@@ -651,7 +698,8 @@ class TestShipGateList(unittest.TestCase):
     def test_lists(self):
         with open(os.path.join(TOOL_HOME, "share", "config.example")) as f:
             example = f.read()
-        for label, where, value, word, code, left, says in _LISTS:
+        for label, where, value, word, code, left, says, *extra in _LISTS:
+            around = extra[0] if extra else {}
             with self.subTest(label):
                 work, home = TestBleedReadsEveryListedFile._repo(self)
                 if not word and value != "secrets,review":
@@ -659,9 +707,12 @@ class TestShipGateList(unittest.TestCase):
                 _git(work, "checkout", "-q", "-b", "feature")
                 _stage(work, "a_plain", _MARKER + "\n" if word else "clean\n")
                 _git(work, "commit", "-q", "-m", "feature")
+                around.get("before", lambda work: None)(work)
                 env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAGENTIC_", "GIT_"))}
                 env.update(_GIT_ENV, HOME=home, CLAGENTIC_PROJECT_ROOT=work, CLAGENTIC_REPO_HOST="none",
                            CLAGENTIC_GATES_SOURCE_ONLY="1", CLAGENTIC_GATES_DELIBERATE_SOURCE="1")
+                env["DURING"] = around.get("during", "")
+                env["PATH"] = os.path.join(os.path.dirname(work), "bin") + os.pathsep + env["PATH"]
                 settings = os.path.join(home, ".config", "clagentic", "lite", "config")
                 os.makedirs(os.path.dirname(settings))
                 text = example
@@ -696,12 +747,19 @@ class TestShipGateList(unittest.TestCase):
                 with open(settings) as f:
                     self.assertEqual(f.read(), text)
                 self.assertEqual(out.count("bleed now runs too"), int(value == _OLD_LINE), out)
-                pushed = _git(work, "ls-remote", "origin", "refs/heads/feature")
-                self.assertEqual(bool(pushed), code == 0, out)
+                pushed = _git(work, "ls-remote", "origin", "refs/heads/feature", "refs/heads/other")
+                self.assertEqual(bool(pushed), around.get("pushed", code == 0), out)
                 db = sqlite3.connect(os.path.join(work, ".clagentic", "lite", "audit.db"))
                 db.text_factory = lambda b: b.decode("utf-8", "surrogateescape")
                 rows = db.execute("SELECT outcome, details FROM gate_runs WHERE gate='ship'").fetchall()
                 db.close()
+                if around:
+                    self.assertEqual(rows[-1][0], "block" if code else "pass", out)
+                if "row" in around:
+                    self.assertIn(around["row"], rows[-1][1])
+                    self.assertTrue(pushed.endswith("\trefs/heads/feature"), pushed)
+                if around.get("early"):
+                    self.assertNotIn("[gates/bleed]", out)
                 skipped = tuple(g for g in _GATES if "skip %s (not in CLAGENTIC_GATES)" % g in out)
                 if left is None:
                     self.assertEqual([o for o, _ in rows], ["block"], out)

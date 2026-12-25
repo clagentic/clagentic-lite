@@ -20,7 +20,7 @@
 #    Opt-out: CLAGENTIC_DISABLE_AUTOSUMMARIZE=1
 #    Threshold: CLAGENTIC_AUTOSUMMARIZE_BYTES (default 32768)
 #
-# managed-by: clagentic · clagentic-hooks-version: v8
+# managed-by: clagentic · clagentic-hooks-version: v9
 # Source of truth: share/hook-shims/post-tool-nudge.sh.template. Materialized
 # into $CLAGENTIC_LITE_HOME/.claude/hooks/post-tool-nudge.sh at `init`/`update`
 # time via __CLAGENTIC_LITE_HOME__ substitution (bin/clagentic-lite
@@ -170,7 +170,7 @@ if [ -n "$CMD" ]; then
       case "$CMD" in
         *"-p"*|*"--patch"*) : ;;
         *)
-          GIT_MSG="clagentic-lite: changes staged. When ready, run 'clagentic-lite gates review' for cross-vendor review before committing, or 'clagentic-lite gates ship' to run all gates."
+          GIT_MSG="clagentic-lite: changes staged. When ready, run 'clagentic-lite gates review' for cross-vendor review before committing. Run 'clagentic-lite gates ship' only after the commit."
           ;;
       esac
       ;;

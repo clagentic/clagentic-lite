@@ -933,6 +933,7 @@ Publish failure never blocks ship — the same fallback contract as `_publish_re
 
 - Ship exits `2` when the review gate returns `INFRA_DEGRADED`.
 - Ship exits `1` for all other blocking gate failures (bleed, secrets, deps, sast, review-blocked, merge-gate), and before any gate for a `CLAGENTIC_GATES` list (comma-separated) with an unknown name or no gate. Unset, or the old default list without `bleed`, runs all gates; the last line names any gates left out.
+- On a branch it would push, `ship` also exits `1` before any gate when something is staged (commit or unstage it), and before the push when HEAD or the branch changed while the gates ran.
 
 **Audit trail:** the `gate_runs` table records the failure class in the `details` column:
 

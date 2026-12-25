@@ -324,7 +324,7 @@ CREATE INDEX IF NOT EXISTS idx_gate_runs_ts ON gate_runs(ts);
 SQL
 }
 
-cmd_log_run() {
+cmd_log_run() (
   cmd_init
   GATE="$1"
   OUTCOME="$2"
@@ -346,7 +346,7 @@ cmd_log_run() {
   BRANCH_ESC=$(ds_sql_escape "$BRANCH")
   ds_sqlite3 "$AUDIT_DB" \
     "INSERT INTO gate_runs (ts, gate, outcome, details, branch) VALUES ('$TS', '$GATE_ESC', '$OUT_ESC', '$DETAILS_ESC', '$BRANCH_ESC');"
-}
+)
 
 # _cmd_log_run_checked_pass GATE DETAILS (lr-2e8444)
 #
@@ -8043,6 +8043,14 @@ cmd_ship() {
   _manifest_init
   _SHIP_DECLARED_GATES="bleed secrets deps sast review adversarial merge-gate"
   _SHIP_LEFT=""; _ship_gate_list || exit 1
+  # Noted before the first gate for the check before the push; the scope guard keeps an ancestor repo's branch out.
+  BRANCH=""; _SHIP_HEAD_SHA=$(_git_repo_scoped_head_sha)
+  ! _git_repo_root_is_scoped || BRANCH=$(_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+  DEFAULT_BRANCH="${CLAGENTIC_DEFAULT_BRANCH:-main}"
+  if [ -n "$BRANCH" ] && [ "$BRANCH" != HEAD ] && [ "$BRANCH" != "$DEFAULT_BRANCH" ] && ! _git diff --cached --quiet --ignore-submodules=none; then
+    echo "[gates/ship] something is staged on '$BRANCH' (or git cannot tell): commit it or unstage it, then run ship again. Nothing was run or pushed." 1>&2
+    cmd_log_run ship block "staged on $BRANCH, or git cannot tell"; return 1
+  fi
   echo "[gates/ship] running gate sequence (enabled: ${CLAGENTIC_GATES:-all})"
   # ship_step_skip: print + audit-log a skipped gate. Every gate decision —
   # including the decision to skip — lands in audit.db per AGENTS.md §6.
@@ -8153,17 +8161,6 @@ cmd_ship() {
 
   _manifest_finalize "$_SHIP_DECLARED_GATES"
   if [ -n "$_SHIP_LEFT" ]; then echo "[gates/ship] the gates that ran passed$_SHIP_LEFT"; else echo "[gates/ship] all blocking gates passed"; fi
-  # Repo-scoped (lr-da1f28 sweep): a bare `_git rev-parse --abbrev-ref HEAD`
-  # would resolve an ancestor repo's branch name when REPO_ROOT is not
-  # itself a git repo (see _git_repo_root_is_scoped's doc comment), and
-  # `_git push -u origin "$BRANCH"` below IS correctly scoped to REPO_ROOT —
-  # pushing REPO_ROOT's history to a branch name borrowed from an unrelated
-  # repo. Treat "not scoped" the same as "no branch resolvable".
-  BRANCH=""
-  if _git_repo_root_is_scoped; then
-    BRANCH=$(_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
-  fi
-  DEFAULT_BRANCH="${CLAGENTIC_DEFAULT_BRANCH:-main}"
   if [ "$BRANCH" = "$DEFAULT_BRANCH" ] || [ -z "$BRANCH" ]; then
     echo "[gates/ship] on '$BRANCH' — not pushing or opening a PR; create a feature branch first"
     _cmd_log_run_checked_pass ship "gates green$_SHIP_LEFT; no push (branch=$BRANCH)"
@@ -8182,6 +8179,10 @@ cmd_ship() {
   # contract"): gate logic never names a vendor CLI/API directly -- see
   # scripts/host-adapter.sh for the one place that's allowed.
   if _git remote get-url origin >/dev/null 2>&1; then
+    if [ "$(_git rev-parse --abbrev-ref HEAD 2>/dev/null) $(_git_repo_scoped_head_sha)" != "$BRANCH $_SHIP_HEAD_SHA" ]; then
+      echo "[gates/ship] HEAD or the branch changed while the gates ran; nothing was pushed. Run ship again." 1>&2
+      cmd_log_run ship block "HEAD or the branch changed while the gates ran"; exit 1
+    fi
     # The command word handed to run_bounded must be a real executable:
     # $DS_TIMEOUT_CMD execs it, and `_git` is a shell function, so passing it
     # here made every push fail to start and logged a fully green ship as a
@@ -8216,7 +8217,6 @@ cmd_ship() {
     # contract). A render failure (no jq/python3 -- the same exemption
     # _build_review_verdict_comment_body already has) still opens the PR;
     # it just falls back to no body file, same as pre-lr-429b32 behavior.
-    _SHIP_HEAD_SHA=$(_git_repo_scoped_head_sha)
     _SHIP_BODY_FILE=$(mktemp -t clagentic-ship-pr-body.XXXXXX)
     if ! _build_ship_pr_body "$BRANCH" "$_SHIP_HEAD_SHA" > "$_SHIP_BODY_FILE" 2>/dev/null || [ ! -s "$_SHIP_BODY_FILE" ]; then
       rm -f "$_SHIP_BODY_FILE"
