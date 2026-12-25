@@ -2339,7 +2339,7 @@ ds_registered() {
   [ -n "$1" ] && [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] || return 1
   grep -qxF "$1" "$DS_REGISTRY" 2>/dev/null && return 0
   [ -f "$DS_REGISTRY" ] || return 1
-  while IFS= read -r _drg_l; do
+  while IFS= read -r _drg_l || [ -n "$_drg_l" ]; do
     [ -n "$_drg_l" ] && [ "$(cd -P "$_drg_l" 2>/dev/null && pwd -P)" = "$1" ] && return 0
   done < "$DS_REGISTRY"
   return 1
@@ -2349,7 +2349,7 @@ ds_registered() {
 # resolved ROOT. A line whose folder is gone stays.
 ds_deregister() {
   [ -f "$DS_REGISTRY" ] || return 0
-  while IFS= read -r _drg_l; do
+  while IFS= read -r _drg_l || [ -n "$_drg_l" ]; do
     if [ "$_drg_l" = "$1" ] || [ "$(cd -P "$_drg_l" 2>/dev/null && pwd -P)" = "$1" ]; then
       # Said only for a line kept under another path, which an older version left.
       [ "$_drg_l" = "$1" ] || printf '[clagentic-lite] removed from the registry: %s\n' "$_drg_l" 1>&2
@@ -2370,14 +2370,15 @@ ds_enrolled() (
     && ds_registered "${DS_GIT_COMMON%/.git}"
 )
 
-# ds_claude_setting_flags — outside an enrolled project claude is started without
-# the folder's own settings. A claude that does not know the switch fails.
+# ds_claude_setting_flags — claude keeps a folder's own settings only when the
+# folder is an enrolled project's, lies below it, or holds it, as a wrapper does.
 ds_claude_setting_flags() {
   _dcf_r=$(ds_git_env_scrub; ds_repo_root)
   if [ -n "$_dcf_r" ] && ds_enrolled "$_dcf_r"; then
-    # A root git reports must hold this folder; a wrapper reaches its by a pointer.
-    _dcf_t=$(ds_git_env_scrub; git rev-parse --show-toplevel 2>/dev/null) || return 0
-    case "$(pwd -P)/" in "$_dcf_t"/*) return 0 ;; esac
+    _dcf_r=$(cd -P "$_dcf_r" && pwd -P)
+    _dcf_h=$(pwd -P && echo x); _dcf_h="${_dcf_h%??}"  # a name's own newline stays
+    case "$_dcf_h/" in "$_dcf_r"/*) return 0 ;; esac
+    case "$_dcf_r/" in "$_dcf_h"/*) return 0 ;; esac
   fi
   printf '%s' '--setting-sources user'
 }
