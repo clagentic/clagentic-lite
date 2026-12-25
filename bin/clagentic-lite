@@ -356,7 +356,7 @@ _cli_maybe_load_repo_env() {
   [ -f "$REGISTRY" ] || return 0
   _cmlre_root=$(ds_repo_root)
   [ -n "$_cmlre_root" ] || return 0
-  grep -qxF "$_cmlre_root" "$REGISTRY" 2>/dev/null || return 0
+  ds_enrolled "$_cmlre_root" || return 0
   ds_load_repo_env
 }
 
@@ -3944,7 +3944,7 @@ _enroll_one() {
   fi
 
   # Already enrolled check.
-  if [ -f "$REGISTRY" ] && grep -qxF "$_canon" "$REGISTRY" 2>/dev/null; then
+  if ds_registered "$_canon"; then
     if [ "$ENROLL_FORCE" -ne 1 ]; then
       warn "enroll: $_canon is already enrolled (use --force to re-enroll)"
       return 0
@@ -4094,10 +4094,7 @@ _enroll_one() {
   mkdir -p "$_reg_dir" || true
 
   # Remove any stale entry for this path before appending.
-  if [ -f "$REGISTRY" ]; then
-    grep -vxF "$_canon" "$REGISTRY" > "$REGISTRY.tmp" 2>/dev/null || true
-    mv "$REGISTRY.tmp" "$REGISTRY"
-  fi
+  ds_deregister "$_canon" 2>/dev/null || { warn "cannot rewrite $REGISTRY"; return 1; }
   printf '%s\n' "$_canon" >> "$REGISTRY"
 
   say "enrolled: $_canon"
@@ -4177,10 +4174,7 @@ cmd_unenroll() {
   fi
 
   # Deregister.
-  if [ -f "$REGISTRY" ]; then
-    grep -vxF "$_canon" "$REGISTRY" > "$REGISTRY.tmp" 2>/dev/null || true
-    mv "$REGISTRY.tmp" "$REGISTRY"
-  fi
+  ds_deregister "$_canon" || _un_rc=1
 
   # Purge .clagentic/lite/ if requested.
   # Note: .clagentic/lite/ contains audit.db, memory.db, and builder-contract.md —

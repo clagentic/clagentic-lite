@@ -2152,8 +2152,9 @@ ds_shared_target() {
   _dst_g=$(cd -P "$_dst_g" 2>/dev/null && pwd -P) || _dst_g="$1/.git"
   _dst_r=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
   if [ -n "$_dst_t" ] && [ ! -L "$_dst_t" ] && [ -f "$_dst_t" ]; then
-    case "$_dst_t" in
-      "$_dst_g"/*|*/.git/*|"$_dst_r"/.claude/settings.json|"$_dst_r"/.claude/commands/*|"$_dst_r"/.clagentic/*)
+    _dst_w=$(printf '%s' "${_dst_t#"$_dst_r"/}" | tr '[:upper:]' '[:lower:]')
+    case "$_dst_t//$_dst_w" in
+      "$_dst_g"/*|*/.git/*|*//.claude/settings.json|*//.claude/commands/*|*//.clagentic/*)
         ds_target_msg "$2 is a link to a file that git or clagentic-lite writes; it is not written. Replace it with a real file, then run the command again"
         return 1 ;;
       "$_dst_r"/*) printf '%s\n' "$_dst_t"; return 0 ;;
@@ -2335,13 +2336,26 @@ DS_REGISTRY="${HOME:-}/.local/state/clagentic/registry"
 # ds_registered ROOT — a resolved ROOT is in the registry, also under the path it
 # had before a folder above it became a link. A path with a newline never is.
 ds_registered() {
-  [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] || return 1
+  [ -n "$1" ] && [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] || return 1
   grep -qxF "$1" "$DS_REGISTRY" 2>/dev/null && return 0
   [ -f "$DS_REGISTRY" ] || return 1
   while IFS= read -r _drg_l; do
     [ -n "$_drg_l" ] && [ "$(cd -P "$_drg_l" 2>/dev/null && pwd -P)" = "$1" ] && return 0
   done < "$DS_REGISTRY"
   return 1
+}
+
+# ds_deregister ROOT — rewrites the registry without the lines that lead to the
+# resolved ROOT. A line whose folder is gone stays.
+ds_deregister() {
+  [ -f "$DS_REGISTRY" ] || return 0
+  while IFS= read -r _drg_l; do
+    if [ "$_drg_l" = "$1" ] || [ "$(cd -P "$_drg_l" 2>/dev/null && pwd -P)" = "$1" ]; then
+      printf '[clagentic-lite] removed from the registry: %s\n' "$_drg_l" 1>&2
+    else
+      printf '%s\n' "$_drg_l" || return 1
+    fi
+  done < "$DS_REGISTRY" > "$DS_REGISTRY.tmp" && mv "$DS_REGISTRY.tmp" "$DS_REGISTRY"
 }
 
 # ds_enrolled ROOT — ROOT is registered, or a proven worktree of a project that is.
@@ -2359,7 +2373,12 @@ ds_enrolled() (
 # the folder's own settings. A claude that does not know the switch fails.
 ds_claude_setting_flags() {
   _dcf_r=$(ds_git_env_scrub; ds_repo_root)
-  [ -n "$_dcf_r" ] && ds_enrolled "$_dcf_r" || printf '%s' '--setting-sources user'
+  if [ -n "$_dcf_r" ] && ds_enrolled "$_dcf_r"; then
+    # A root git reports must hold this folder; a wrapper reaches its by a pointer.
+    _dcf_t=$(ds_git_env_scrub; git rev-parse --show-toplevel 2>/dev/null) || return 0
+    case "$(pwd -P)/" in "$_dcf_t"/*) return 0 ;; esac
+  fi
+  printf '%s' '--setting-sources user'
 }
 
 ds_may_open_databases() { ds_enrolled "$1" || ds_databases_check "$1"; }
@@ -2377,14 +2396,20 @@ ds_databases_check() {
   done
   # Asked without case, since some file systems open another spelling. A
   # submodule at either folder holds its files in another repository.
-  # git lists files only for a folder with a .git entry of its own.
-  [ -e "$1/.git" ] || return "$_dbc_bad"
-  _dbc_ls=$(ds_git_env_scrub; git -C "$1" ls-files -s -- ':(icase).clagentic' 2>/dev/null) \
+  # git is asked only from a folder with a .git entry, never from a git folder.
+  _dbc_r=$(cd -P "$1" 2>/dev/null && pwd -P) || return "$_dbc_bad"
+  _dbc_g="$_dbc_r"
+  while [ ! -e "$_dbc_g/.git" ]; do
+    [ -n "$_dbc_g" ] || return "$_dbc_bad"
+    _dbc_g="${_dbc_g%/*}"
+  done
+  _dbc_b="${_dbc_r#"$_dbc_g"}"; _dbc_b="${_dbc_b#/}"
+  _dbc_ls=$(ds_git_env_scrub; git -C "${_dbc_g:-/}" ls-files -s -- ":(icase,literal)${_dbc_b:+$_dbc_b/}.clagentic" 2>/dev/null) \
     || { ds_target_msg "cannot read the git index of $1"; return 1; }
   _dbc_t=$(printf '%s\n' "$_dbc_ls" | awk -F '\t' '
     { p = tolower($2) }
-    p ~ /^\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $2 }
-    /^160000 / && (p == ".clagentic" || p == ".clagentic/lite") { print $2 }') || return 1
+    p ~ /(^|\/)\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $2 }
+    /^160000 / && p ~ /(^|\/)\.clagentic(\/lite)?$/ { print $2 }') || return 1
   if [ -n "$_dbc_t" ]; then
     ds_target_msg "git tracks $(printf '%s' "$_dbc_t" | tr '\n' ' ') in $1. Lite keeps its databases local, and does not open databases that come with a repository. Remove them from the project (git rm, commit), then run the command again; keep a copy first if the databases are in use"
     _dbc_bad=1
