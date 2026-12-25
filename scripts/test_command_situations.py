@@ -67,6 +67,8 @@ def _databases(folder):
     state = os.path.join(folder, ".clagentic", "lite")
     os.makedirs(state, exist_ok=True)
     for name in ("memory.db", "audit.db"):
+        if os.path.exists(os.path.join(state, name)):
+            os.remove(os.path.join(state, name))  # an enrolled project has one already
         con = sqlite3.connect(os.path.join(state, name))
         con.executescript(
             "create table turns(id integer primary key, ts text, session_id text, branch text,"

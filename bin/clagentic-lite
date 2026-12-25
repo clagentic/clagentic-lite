@@ -4174,7 +4174,7 @@ cmd_unenroll() {
   fi
 
   # Deregister.
-  ds_deregister "$_canon" || _un_rc=1
+  ds_deregister "$_canon" || { warn "$_canon is still registered: $REGISTRY could not be written"; return 1; }
 
   # Purge .clagentic/lite/ if requested.
   # Note: .clagentic/lite/ contains audit.db, memory.db, and builder-contract.md —
