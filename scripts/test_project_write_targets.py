@@ -307,7 +307,11 @@ WRAPPER_LINKS = [
     (".gitignore", "../outside/file"),
 ]
 
+# A wrapper's own .gitignore before it is stamped.
+WRAPPER_IGNORES = [("no last line break", b".env"), ("empty", b""), ("CRLF", b".env\r\n")]
+
 LEGACY_IGNORE = "build/\n.clagentic/report.html\n"
+OLD_DATABASES_IGNORE = ".clagentic/audit.db\n.clagentic/memory.db\n"
 
 
 def _old_state(p):
@@ -320,6 +324,13 @@ def _linked_ignore(p):
     _old_state(p)
     _write(os.path.join(p.outside, "legacy"), LEGACY_IGNORE)
     p.relink(".gitignore", "../outside/legacy")
+
+
+def _old_databases(p):
+    shutil.rmtree(os.path.join(p.repo, ".clagentic", "lite"))
+    for name in ("audit.db", "memory.db"):
+        _write(os.path.join(p.repo, ".clagentic", name), "old\n")
+    _write(os.path.join(p.repo, ".gitignore"), OLD_DATABASES_IGNORE)
 
 
 def _linked_old_state(p):
@@ -340,6 +351,51 @@ SIDE_FILES = ["memory.db-journal", "memory.db-wal", "memory.db-shm",
 # The commands that open a database, in an order in which each finds what it needs.
 DATABASE_COMMANDS = [["remember", "a note"], ["recall", "note"], ["show", "memory"],
                      ["gates", "status"], ["show", "gates"], ["export"]]
+
+
+def _state_databases(folder):
+    """memory.db and audit.db in FOLDER, one row each that show and export print."""
+    os.makedirs(folder, exist_ok=True)
+    for name, schema in (
+            ("memory.db", "create table turns(id integer primary key, ts text, session_id text,"
+                          " branch text, summary text, tags text, source text);"
+                          "insert into turns values(1,'t','s','b','TEXT-IN-THE-DB','x','manual');"),
+            ("audit.db", "create table gate_runs(id integer primary key, ts text, gate text,"
+                         " outcome text, details text, session_id text, branch text);"
+                         "insert into gate_runs values(1,'t','TEXT-IN-THE-DB','pass','','s','b');")):
+        con = sqlite3.connect(os.path.join(folder, name))
+        con.executescript(schema)
+        con.close()
+
+
+# The commands that only read the databases. REPORT stands for a path outside.
+READ_COMMANDS = [["show", "memory"], ["show", "gates"], ["export"], ["export", "--output", "REPORT"]]
+
+# (name, committed links, folder that holds the databases, the link's name in the refusal)
+LINKED_STATE = [
+    ("state folder", [(".clagentic", "store")], "store/lite", ".clagentic"),
+    ("lite folder", [(".clagentic/lite", "../store")], "store", "lite"),
+    ("link to a link", [(".clagentic/lite", "hop"), (".clagentic/hop", "../store")],
+     "store", "lite"),
+    ("database files", [(".clagentic/lite/memory.db", "../../store/memory.db"),
+                        (".clagentic/lite/audit.db", "../../store/audit.db")], "store", ".db"),
+    ("wrapper folder", [], None, ".clagentic"),
+]
+
+# A folder without git that holds .clagentic/lite, the command started below it.
+# (name, what belongs to another user, SUDO_UID, stubbed tools, opened)
+OTHER = 65534
+FOLDERS_WITHOUT_GIT = [
+    ("own", [], None, [], True),
+    ("own, SUDO_UID set", [], str(OTHER), [], True),
+    ("another user's", [""], None, [], False),
+    ("another user's database", ["memory.db"], None, [], False),
+    ("root by sudo from the owner", [""], str(OTHER), [], True),
+    ("root by sudo from a third user", [""], "1234", [], False),
+    ("SUDO_UID without root", [""], str(OTHER), [("id", "echo 1234\n")], False),
+    ("owner cannot be asked: find", [], None, [("find", "exit 127\n")], False),
+    ("owner cannot be asked: id", [], None, [("id", "exit 127\n")], False),
+]
 
 
 GIT_FOLDER = [_hooks_link, _info_link, _hook_file_link, _gitfile_other, _gitlink_other,
@@ -570,16 +626,26 @@ class TestProjectWriteTargets(unittest.TestCase):
 
     def test_update_moves_old_state_files(self):
         for prepare, fails in ((_old_state, False), (_linked_ignore, True),
-                               (_linked_old_state, True)):
+                               (_linked_old_state, True), (_old_databases, True)):
             with self.subTest(prepare.__name__):
                 p = _Project(self)
                 rc, out = p.run("enroll", p.repo)
                 self.assertEqual(rc, 0, out)
                 prepare(p)
                 before = p.outside_state()
-                rc, out = p.run("update")
+                stubs = []
+                if prepare is _old_databases:  # one of the two moves fails
+                    stubs = [("mv", 'case "$*" in *audit.db*) exit 1;; esac\nexec "%s" "$@"\n'
+                                    % os.path.join(self.bin, "mv"))]
+                rc, out = self.program(p, p.root, ["update"], stubs)
                 self.assertEqual(rc != 0, fails, out)
                 self.assertEqual(p.outside_state(), before, out)
+                if prepare is _old_databases:
+                    self.assertEqual(p.read(".clagentic/audit.db"), b"old\n", out)
+                    self.assertEqual(p.read(".clagentic/lite/memory.db"), b"old\n", out)
+                    self.assertIn(".clagentic/audit.db", p.read(".gitignore").decode().split(), out)
+                    new = _git(p.env, p.repo, "status", "--porcelain", "--untracked-files=all")
+                    self.assertNotIn(".db", new, out)
                 if prepare is _linked_ignore:
                     self.assertEqual(p.read(".clagentic/report.html"), b"old\n", out)
                 if not fails:
@@ -604,6 +670,29 @@ class TestProjectWriteTargets(unittest.TestCase):
                 self.assertEqual(p.outside_state(), before, out)
                 self.assertEqual(_snapshot(wrapper), inside, out)
                 self.assertNotIn(nested, p.registry())
+
+    def test_wrapper_ignore_line_stands_on_its_own(self):
+        for name, before in WRAPPER_IGNORES:
+            with self.subTest(name):
+                p = _Project(self)
+                wrapper = os.path.join(p.root, "wrap")
+                ignore = os.path.join(wrapper, ".gitignore")
+                os.makedirs(wrapper)
+                p.init(os.path.join(wrapper, "nested"))
+                with open(ignore, "wb") as f:
+                    f.write(before)
+                rc, out = p.run_tty("enroll", wrapper)
+                self.assertEqual(rc, 0, out)
+                with open(ignore, "rb") as f:
+                    after = f.read()
+                self.assertTrue(after.startswith(before), after)
+                self.assertIn(b".claude/", after.splitlines(), after)
+                probe = os.path.join(p.root, "probe")
+                p.init(probe)
+                shutil.copy(ignore, probe)
+                for path in [".claude/x"] + ([".env"] if before else []):
+                    _write(os.path.join(probe, path), "x\n")
+                    _git(p.env, probe, "check-ignore", "-q", path)
 
     def test_ordinary_files_restamp_to_what_a_fresh_enroll_writes(self):
         # The reference is a fresh enroll by the same tool, so that the row does
@@ -1037,6 +1126,79 @@ class TestProjectWriteTargets(unittest.TestCase):
                     self.assertNotEqual(rc, 0, out)
                     self.assertNotIn("TEXT-FROM-THE-PROJECT", out)
                     self.assertIn("git tracks", out)
+
+    def read_commands(self, p, cwd, stubs=(), **env):
+        """Each of READ_COMMANDS in CWD: (name, exit code, output with its report)."""
+        for argv in READ_COMMANDS:
+            report = os.path.join(p.root, "report.html")
+            if os.path.exists(report):
+                os.remove(report)
+            command = [report if word == "REPORT" else word for word in argv]
+            rc, out = self.program(p, cwd, command, stubs, **env)
+            if os.path.exists(report):
+                with open(report) as f:
+                    out += f.read()
+            yield " ".join(argv), rc, out
+
+    def test_a_linked_state_folder_is_not_opened(self):
+        for name, links, store, named in LINKED_STATE:
+            p = _Project(self)
+            if store is None:  # a wrapper: no git, and not enrolled itself
+                folder = os.path.join(p.root, "wrap")
+                nested = os.path.join(folder, "nested")
+                p.init(nested)
+                _write(os.path.join(folder, ".clagentic-project"), nested + "\n")
+                _state_databases(os.path.join(nested, "store", "lite"))
+                p.link(os.path.join(folder, ".clagentic"), "nested/store")
+            else:
+                source = os.path.join(p.root, "linked")
+                p.init(source)
+                _state_databases(os.path.join(source, store))
+                for link, target in links:
+                    p.link(os.path.join(source, link), target)
+                _git(p.env, source, "add", "-f", "-A")
+                _git(p.env, source, "commit", "-qm", "c")
+                folder = os.path.join(p.root, "linked-clone")
+                _git(p.env, p.root, "clone", "-q", source, folder)
+            for command, rc, out in self.read_commands(p, folder):
+                with self.subTest(name, command=command):
+                    self.assertNotEqual(rc, 0, out)
+                    self.assertNotIn("TEXT-IN-THE-DB", out)
+                    self.assertRegex(out, r"%s is a link" % re.escape(named))
+
+    def test_a_folder_without_git_opens_only_its_owners_databases(self):
+        for name, others, sudo, stubs, opened in FOLDERS_WITHOUT_GIT:
+            with self.subTest(name):
+                if (others or sudo) and os.getuid() != 0:
+                    self.skipTest("a second owner and a root caller need root")
+                p = _Project(self)
+                folder = os.path.join(p.root, "plain")
+                state = os.path.join(folder, ".clagentic", "lite")
+                _state_databases(state)
+                below = os.path.join(folder, "below")
+                os.makedirs(below)
+                for other in others:  # "" is the whole folder
+                    path = os.path.join(state, other) if other else folder
+                    for base, dirs, files in os.walk(path):
+                        for found in dirs + files:
+                            os.chown(os.path.join(base, found), OTHER, OTHER)
+                    os.chown(path, OTHER, OTHER)
+                env = {"SUDO_UID": sudo} if sudo else {}
+                for command, rc, out in self.read_commands(p, below, stubs, **env):
+                    self.assertEqual(rc == 0, opened, (command, out))
+                    if not opened:
+                        self.assertNotIn("TEXT-IN-THE-DB", out, command)
+                        self.assertIn("belongs to another user", out, command)
+
+    def test_an_enrolled_project_is_not_asked_who_owns_a_database(self):
+        if os.getuid() != 0:
+            self.skipTest("a second owner can only be made by root")
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        os.chown(os.path.join(p.repo, ".clagentic", "lite", "memory.db"), OTHER, OTHER)
+        rc, out = self.program(p, p.repo, ["show", "memory"])
+        self.assertEqual(rc, 0, out)
 
     def test_a_git_setting_of_a_folder_that_is_not_enrolled_starts_nothing(self):
         # git starts the command named by core.fsmonitor for a question like ls-files.
