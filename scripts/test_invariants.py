@@ -1597,6 +1597,23 @@ class TestProjectWritesGoThroughThePrimitive(unittest.TestCase):
         good = ['ds_mkdir_own "$_canon" "$_dot"', 'printf x | ds_write_own "$_canon" "$_gi"']
         self.assertEqual(_find_direct_project_writes(good), [])
 
+    def test_every_database_opener_asks_first(self):
+        opens = re.compile(r"(?m)^[^#\n]*(?:sqlite3 (?:-[a-z]+ (?:'[^']*' )?)*\"\$|ds_sqlite3 |sqlite3\.connect)")
+        found = []
+        for folder in ("bin", "scripts", os.path.join("share", "hook-shims")):
+            for name in os.listdir(os.path.join(TOOL_HOME, folder)):
+                # smoke.sh works on this checkout's own databases.
+                if name.startswith("test_") or name.endswith(".py") or name == "smoke.sh":
+                    continue
+                path = os.path.join(TOOL_HOME, folder, name)
+                if os.path.isfile(path):
+                    with open(path) as f:
+                        text = f.read()
+                    if opens.search(text):
+                        found.append(name)
+                        self.assertIn("ds_may_open_databases", text, name)
+        self.assertGreaterEqual(len(found), 8, found)
+
     def test_the_check_stands_before_the_first_write(self):
         # A script checks at its top level, before any write made there; a hook
         # checks before its first write.

@@ -336,6 +336,11 @@ SIDE_FILES = ["memory.db-journal", "memory.db-wal", "memory.db-shm",
               "audit.db-journal", "audit.db-wal", "audit.db-shm"]
 
 
+# The commands that open a database, in an order in which each finds what it needs.
+DATABASE_COMMANDS = [["remember", "a note"], ["recall", "note"], ["show", "memory"],
+                     ["gates", "status"], ["show", "gates"], ["export"]]
+
+
 GIT_FOLDER = [_hooks_link, _info_link, _hook_file_link, _gitfile_other, _gitlink_other,
               _gitfile_worktree, _gitfile_submodule, _commondir, _commondir_inside]
 
@@ -798,6 +803,47 @@ class TestProjectWriteTargets(unittest.TestCase):
         rc, out = p.run("enroll", moved)
         self.assertNotEqual(rc, 0, out)
         self.assertIn("worktree repair", out)
+
+    def assert_commands(self, p, named):
+        """Every command goes on, or, when NAMED, refuses and leaves the databases."""
+        state = os.path.join(p.repo, ".clagentic", "lite")
+        databases = lambda: {k: v for k, v in _snapshot(state).items() if ".db" in k}
+        for argv in DATABASE_COMMANDS:
+            with self.subTest(" ".join(argv), named=named):
+                before, outside = databases(), p.outside_state()
+                proc = subprocess.run(
+                    [os.path.join(self.tool, "bin", "clagentic-lite")] + argv, cwd=p.repo,
+                    env=p.env, capture_output=True, text=True, timeout=120,
+                    stdin=subprocess.DEVNULL)
+                out = proc.stdout + proc.stderr
+                self.assertEqual(p.outside_state(), outside, out)
+                if named:
+                    self.assertNotEqual(proc.returncode, 0, out)
+                    self.assertIn(named, out)
+                    self.assertNotIn("first enroll", out)
+                    self.assertEqual(databases(), before, out)
+                else:
+                    self.assertEqual(proc.returncode, 0, out)
+
+    def test_commands_and_databases_that_come_with_a_project(self):
+        donor = _Project(self)
+        rc, out = donor.run("enroll", donor.repo)
+        self.assertEqual(rc, 0, out)
+        for case in ("side file", "tracked"):
+            p = _Project(self)
+            state = os.path.join(p.repo, ".clagentic", "lite")
+            shutil.copytree(os.path.join(donor.repo, ".clagentic", "lite"), state)
+            if case == "tracked":
+                _git(p.env, p.repo, "add", "-f", ".clagentic/lite/memory.db",
+                     ".clagentic/lite/audit.db")
+                self.assert_commands(p, "git tracks")
+            else:
+                _write(os.path.join(state, "memory.db-journal"), "")
+                self.assert_commands(p, "memory.db-journal")
+        # A registered project with a leftover side file, and one with no database.
+        _write(os.path.join(donor.repo, ".clagentic", "lite", "memory.db-journal"), "")
+        self.assert_commands(donor, None)
+        self.assert_commands(_Project(self), None)
 
     def test_shared_file_link_inside_the_project_stays_a_link(self):
         p = _Project(self, [("CLAUDE.md", "AGENTS.md")])
