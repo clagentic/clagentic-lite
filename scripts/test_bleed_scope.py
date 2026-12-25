@@ -680,6 +680,13 @@ _LISTS = [
      {"during": "git commit -q --allow-empty -m meanwhile"}),
     ("branch switched while a gate runs", "env", None, False, 1, (), _MOVED,
      {"during": "git checkout -q -b other"}),
+    ("same commit on another branch, then a later gate row", "env", None, False, 1, (), _MOVED,
+     {"during": "git checkout -q -b other && cmd_log_run merge-gate pass x"}),
+    ("default branch at the start, feature branch at the end", "env", None, False, 0, (), ("not pushing",),
+     {"before": _on_default_branch, "during": "git checkout -q feature && cmd_log_run merge-gate pass x",
+      "pushed": False}),
+    ("the branch from the start is pushed and named", "env", None, False, 0, (), (),
+     {"during": "cmd_log_run merge-gate pass x", "row": "pushed feature"}),
     ("file staged while a gate runs", "env", None, False, 0, (), ("all blocking gates passed",),
      {"during": "echo late > late && git add late"}),
 ]
@@ -748,6 +755,9 @@ class TestShipGateList(unittest.TestCase):
                 db.close()
                 if around:
                     self.assertEqual(rows[-1][0], "block" if code else "pass", out)
+                if "row" in around:
+                    self.assertIn(around["row"], rows[-1][1])
+                    self.assertTrue(pushed.endswith("\trefs/heads/feature"), pushed)
                 if around.get("early"):
                     self.assertNotIn("[gates/bleed]", out)
                 skipped = tuple(g for g in _GATES if "skip %s (not in CLAGENTIC_GATES)" % g in out)

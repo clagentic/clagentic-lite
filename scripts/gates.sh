@@ -324,7 +324,7 @@ CREATE INDEX IF NOT EXISTS idx_gate_runs_ts ON gate_runs(ts);
 SQL
 }
 
-cmd_log_run() {
+cmd_log_run() (
   cmd_init
   GATE="$1"
   OUTCOME="$2"
@@ -346,7 +346,7 @@ cmd_log_run() {
   BRANCH_ESC=$(ds_sql_escape "$BRANCH")
   ds_sqlite3 "$AUDIT_DB" \
     "INSERT INTO gate_runs (ts, gate, outcome, details, branch) VALUES ('$TS', '$GATE_ESC', '$OUT_ESC', '$DETAILS_ESC', '$BRANCH_ESC');"
-}
+)
 
 # _cmd_log_run_checked_pass GATE DETAILS (lr-2e8444)
 #
@@ -8043,8 +8043,7 @@ cmd_ship() {
   _manifest_init
   _SHIP_DECLARED_GATES="bleed secrets deps sast review adversarial merge-gate"
   _SHIP_LEFT=""; _ship_gate_list || exit 1
-  # Noted before the first gate, compared before the push. The scope guard keeps a
-  # folder that is not its own repository from borrowing an ancestor's branch name.
+  # Noted before the first gate for the check before the push; the scope guard keeps an ancestor repo's branch out.
   BRANCH=""; _SHIP_HEAD_SHA=$(_git_repo_scoped_head_sha)
   ! _git_repo_root_is_scoped || BRANCH=$(_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
   DEFAULT_BRANCH="${CLAGENTIC_DEFAULT_BRANCH:-main}"
