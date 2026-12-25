@@ -2410,9 +2410,10 @@ ds_databases_check() {
   _dbc_r="${_dbc_r%??}"
   _dbc_g="$_dbc_r"
   while [ -n "$_dbc_g" ] && [ ! -e "$_dbc_g/.git" ]; do _dbc_g="${_dbc_g%/*}"; done
-  # Git answers for the owner of its top folder only. For any other folder the
+  # Git answers for the owner of a folder it names as its top. For any other the
   # owner is asked here, as git does it: root also takes what its sudo caller owns.
-  if [ -e "$1/.clagentic" ] && [ "$_dbc_g" != "$_dbc_r" ]; then
+  if [ -e "$1/.clagentic" ] \
+     && [ "$(ds_git_env_scrub; git -C "$_dbc_r" rev-parse --show-toplevel 2>/dev/null)" != "$_dbc_r" ]; then
     _dbc_u=$(id -u) && _dbc_w="$_dbc_u" && { [ "$_dbc_u" != 0 ] || _dbc_w="${SUDO_UID:-0}"; } \
       && _dbc_o=$(find "$1/.clagentic" -maxdepth 2 ! -user "$_dbc_u" ! -user "$_dbc_w" 2>/dev/null) && [ -z "$_dbc_o" ] \
       || { ds_target_msg "$1/.clagentic belongs to another user, or its owner cannot be read; its databases are not opened"; return 1; }

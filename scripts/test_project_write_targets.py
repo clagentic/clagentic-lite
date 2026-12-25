@@ -353,6 +353,28 @@ DATABASE_COMMANDS = [["remember", "a note"], ["recall", "note"], ["show", "memor
                      ["gates", "status"], ["show", "gates"], ["export"]]
 
 
+def _dot_git(p, folder, form):
+    """What FOLDER holds under the name .git."""
+    path = os.path.join(folder, ".git")
+    mine = os.path.join(p.root, "mine")
+    if form.startswith("empty"):
+        os.mkdir(path)
+    elif form == "half made":
+        os.makedirs(os.path.join(path, "objects"))
+        os.makedirs(os.path.join(path, "refs"))
+        _write(os.path.join(path, "config"), "junk\n")
+    elif form == "junk file":
+        _write(path, "junk\n")
+    elif form == "own repository":
+        p.init(folder)
+    else:
+        p.init(mine)
+        if form == "link naming another":
+            os.symlink(os.path.join(mine, ".git"), path)
+        else:
+            _write(path, "gitdir: %s\n" % os.path.join(mine, ".git"))
+
+
 def _state_databases(folder):
     """memory.db and audit.db in FOLDER, one row each that show and export print."""
     os.makedirs(folder, exist_ok=True)
@@ -385,23 +407,31 @@ LINKED_STATE = [
 # A folder that holds .clagentic/lite, the command started below it. None is a
 # folder without git, "repository" a folder inside one's own repository; a
 # worktree and a submodule have a .git file at their own top.
-# (name, where, what belongs to another user, SUDO_UID, stubbed tools, opened)
+# (name, where, what belongs to another user, SUDO_UID, stubbed tools, opened, .git)
+# The last one is what the folder holds under that name, if anything; the command
+# then starts in the folder itself unless the entry says "from below".
 OTHER = 65534
 FOLDERS_BY_OWNER = [
-    ("own", None, [], None, [], True),
-    ("own, SUDO_UID set", None, [], str(OTHER), [], True),
-    ("another user's", None, [""], None, [], False),
-    ("another user's database", None, ["memory.db"], None, [], False),
-    ("root by sudo from the owner", None, [""], str(OTHER), [], True),
-    ("root by sudo from a third user", None, [""], "1234", [], False),
-    ("SUDO_UID without root", None, [""], str(OTHER), [("id", "echo 1234\n")], False),
-    ("owner cannot be asked: find", None, [], None, [("find", "exit 127\n")], False),
-    ("owner cannot be asked: id", None, [], None, [("id", "exit 127\n")], False),
-    ("another user's, inside one's own repository", "repository", [""], None, [], False),
-    ("own, inside one's own repository", "repository", [], None, [], True),
-    ("own linked worktree", "worktree", [], None, [], True),
-    ("own submodule", "submodule", [], None, [], True),
+    ("own", None, [], None, [], True, None),
+    ("own, SUDO_UID set", None, [], str(OTHER), [], True, None),
+    ("another user's", None, [""], None, [], False, None),
+    ("another user's database", None, ["memory.db"], None, [], False, None),
+    ("root by sudo from the owner", None, [""], str(OTHER), [], True, None),
+    ("root by sudo from a third user", None, [""], "1234", [], False, None),
+    ("SUDO_UID without root", None, [""], str(OTHER), [("id", "echo 1234\n")], False, None),
+    ("owner cannot be asked: find", None, [], None, [("find", "exit 127\n")], False, None),
+    ("owner cannot be asked: id", None, [], None, [("id", "exit 127\n")], False, None),
+    ("another user's, inside one's own repository", "repository", [""], None, [], False, None),
+    ("own, inside one's own repository", "repository", [], None, [], True, None),
+    ("own linked worktree", "worktree", [], None, [], True, None),
+    ("own submodule", "submodule", [], None, [], True, None),
+    ("own, .git empty, inside one's own repository", "repository", [], None, [], True, "empty"),
 ]
+DOT_GIT_FORMS = ["empty", "half made", "junk file", "file naming another", "link naming another",
+                 "own repository", "empty, from below"]
+FOLDERS_BY_OWNER += [
+    ("another user's, .git %s, %s" % (form, where or "alone"), where, [""], None, [], False, form)
+    for form in DOT_GIT_FORMS for where in ("repository", None)]
 
 
 GIT_FOLDER = [_hooks_link, _info_link, _hook_file_link, _gitfile_other, _gitlink_other,
@@ -1173,7 +1203,7 @@ class TestProjectWriteTargets(unittest.TestCase):
                     self.assertRegex(out, r"%s is a link" % re.escape(named))
 
     def test_below_or_without_a_git_top_the_owner_of_a_database_counts(self):
-        for name, where, others, sudo, stubs, opened in FOLDERS_BY_OWNER:
+        for name, where, others, sudo, stubs, opened, dot_git in FOLDERS_BY_OWNER:
             with self.subTest(name):
                 if (others or sudo) and os.getuid() != 0:
                     self.skipTest("a second owner and a root caller need root")
@@ -1193,14 +1223,18 @@ class TestProjectWriteTargets(unittest.TestCase):
                 _state_databases(state)
                 below = os.path.join(folder, "below")
                 os.makedirs(below)
+                if dot_git:
+                    _dot_git(p, folder, dot_git)
+                start = folder if dot_git and "from below" not in dot_git else below
                 for other in others:  # "" is the whole folder
                     path = os.path.join(state, other) if other else folder
                     for base, dirs, files in os.walk(path):
                         for found in dirs + files:
-                            os.chown(os.path.join(base, found), OTHER, OTHER)
+                            os.chown(os.path.join(base, found), OTHER, OTHER,
+                                     follow_symlinks=False)
                     os.chown(path, OTHER, OTHER)
                 env = {"SUDO_UID": sudo} if sudo else {}
-                for command, rc, out in self.read_commands(p, below, stubs, **env):
+                for command, rc, out in self.read_commands(p, start, stubs, **env):
                     self.assertEqual(rc == 0, opened, (command, out))
                     if not opened:
                         self.assertNotIn("TEXT-IN-THE-DB", out, command)
