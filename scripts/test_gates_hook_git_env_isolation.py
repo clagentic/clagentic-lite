@@ -68,10 +68,15 @@ passed -- a regression that broke isolation via THIS path would still be
 caught by the corruption assertions, even though this particular pre-fix
 baseline happens not to trip them.
 
+TestCommitHookReadsCommittedIndex runs the installed hook through real `git
+commit` in an enrolled throwaway repository: the secrets gate reads the index
+git is committing from, and only when that index is the repository's own.
+
 Run with: python3 -m unittest scripts.test_gates_hook_git_env_isolation -v
 """
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -79,6 +84,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from isolated_env import IsolatedEnv, shared_tool_home  # noqa: E402
 from test_source_helpers import GATES_SH  # noqa: E402
 
 _GIT_ENV = {
@@ -260,6 +266,206 @@ class TestGatesSecretsHookGitEnvIsolation(unittest.TestCase):
         result = self._run_gates_secrets(".git", self._real_repo)
         self._assert_canary_actually_ran_and_passed(result)
         self._assert_real_repo_untouched()
+
+
+# A stand-in that reads the staged change through git, as gitleaks does, and
+# reports a finding when it holds the marker. STANDIN_OLD=1 makes it the form
+# without the `git` subcommand.
+_STANDIN = """#!/bin/sh
+[ "$1 $2" != "git --help" ] || exit "${STANDIN_OLD:-0}"
+for a; do dir=$a; done
+case " $* " in *" --staged "*) ! git -C "$dir" diff --cached -U0 | grep -q STANDIN-KEY ;; esac
+"""
+_KEY = "token = 'STANDIN-KEY'\n"
+_OWN = "the index named by git is not this repository's own"
+
+# (name, files given the key, files then staged, git arguments, folder, input)
+_KEY_REFUSED = [
+    ("commit -am", ["app.py"], [], ["commit", "-am", "x"], "", None),
+    ("commit FILE", ["app.py"], [], ["commit", "-m", "x", "app.py"], "", None),
+    ("--only from a subfolder", ["sub/s.py"], [], ["commit", "--only", "-m", "x", "s.py"], "sub", None),
+    ("-i with another file staged", ["app.py"], ["other.py"], ["commit", "-i", "-m", "x", "app.py"], "", None),
+    ("-am with another file staged", ["app.py"], ["other.py"], ["commit", "-am", "x"], "", None),
+    ("commit -p", ["app.py"], [], ["commit", "-p", "-m", "x"], "", "y\n"),
+    ("--amend -a", ["app.py"], [], ["commit", "--amend", "-a", "-m", "x"], "", None),
+    ("staged, plain commit", ["app.py"], ["app.py"], ["commit", "-m", "x"], "", None),
+]
+# (name, file left with the key, git arguments)
+_CLEAN_MADE = [
+    ("only the clean file by name", "app.py", ["commit", "-m", "x", "other.py"]),
+    ("--allow-empty", None, ["commit", "--allow-empty", "-m", "x"]),
+]
+
+
+class TestCommitHookReadsCommittedIndex(unittest.TestCase):
+
+    def setUp(self):
+        self.iso = IsolatedEnv.for_test(self, git_project=False)
+        self.repo = self.iso.project
+        stubs = os.path.join(self.iso.root, "bin")
+        os.makedirs(stubs)
+        self._write(os.path.join(stubs, "gitleaks"), _STANDIN)
+        os.chmod(os.path.join(stubs, "gitleaks"), 0o755)
+        self.env = self.iso.env(
+            PATH=stubs + os.pathsep + os.environ["PATH"], CLAGENTIC_LITE_HOME=shared_tool_home(),
+            CLAGENTIC_SKIP_SECRETS_CANARY="1", CLAGENTIC_SKIP_UPDATE_ALERT="1", GIT_EDITOR="true",
+            **_GIT_ENV)
+        del self.env["CLAGENTIC_PROJECT_ROOT"]
+
+    def _write(self, path, text):
+        with open(os.path.join(self.repo, path), "w") as f:
+            f.write(text)
+
+    def _git(self, *args, cwd=None, input=None, check=True, **extra):
+        r = subprocess.run(
+            ["git", *args], cwd=cwd or self.repo, env={**self.env, **extra}, text=True,
+            capture_output=True, timeout=120,
+            **({"input": input} if input else {"stdin": subprocess.DEVNULL}))
+        if check:
+            self.assertEqual(r.returncode, 0, f"git {args}: {r.stdout}{r.stderr}")
+        return r
+
+    def _enrolled(self, branch="main"):
+        """main, a feature branch and `side`, which conflicts with main; all
+        commits are made before enroll."""
+        # A new folder each time: enroll leaves a folder it already knows alone.
+        self.repo = tempfile.mkdtemp(prefix="p-", dir=self.iso.root)
+        os.makedirs(os.path.join(self.repo, "sub"))
+        self._git("init", "-q", "-b", "main")
+        for name in ("app.py", "other.py", "sub/s.py", "c.txt"):
+            self._write(name, "x = 1\n")
+            self._git("add", name)
+        self._git("commit", "-qm", "seed")
+        self._git("branch", "feat")
+        for name, ref in (("side", ["-b", "side"]), ("main", ["main"])):
+            self._git("checkout", "-q", *ref)
+            self._write("c.txt", name + "\n")
+            self._git("commit", "-qm", name, "c.txt")
+        r = subprocess.run(
+            [os.path.join(shared_tool_home(), "bin", "clagentic-lite"), "enroll", self.repo],
+            cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self._git("checkout", "-q", branch)
+
+    def _head(self, cwd):
+        return self._git("rev-parse", "HEAD", cwd=cwd).stdout
+
+    def _row(self, project):
+        con = sqlite3.connect(os.path.join(project, ".clagentic", "lite", "audit.db"))
+        try:
+            return con.execute("select outcome, details from gate_runs where gate = 'secrets'"
+                               " order by id desc limit 1").fetchone()
+        finally:
+            con.close()
+
+    def _assert_refused(self, args, cwd=None, project=None, input=None, **extra):
+        cwd, project = cwd or self.repo, project or self.repo
+        before = self._head(project)
+        r = self._git(*args, cwd=cwd, input=input, check=False, **extra)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(before, self._head(project), r.stdout + r.stderr)
+        self.assertEqual(self._row(project)[0], "block", r.stdout + r.stderr)
+
+    def test_a_key_in_the_change_being_committed_is_refused(self):
+        for branch in ("main", "feat"):
+            for name, keyed, staged, args, folder, text in _KEY_REFUSED:
+                with self.subTest(name, branch=branch):
+                    self._enrolled(branch)
+                    for path in keyed:
+                        self._write(path, _KEY)
+                    for path in staged:
+                        if path not in keyed:
+                            self._write(path, "x = 2\n")
+                        self._git("add", path)
+                    self._assert_refused(args, cwd=os.path.join(self.repo, folder), input=text)
+
+    def test_a_key_is_refused_from_other_places(self):
+        link = os.path.join(self.iso.root, "link")
+        tree = os.path.join(self.iso.root, "tree")
+
+        def linked_worktree():
+            self._git("worktree", "add", "-q", tree, "feat")
+            self._write(os.path.join(tree, "app.py"), _KEY)
+            self._assert_refused(["commit", "-am", "x"], cwd=tree, project=tree)
+
+        def through_a_link():
+            os.symlink(self.repo, link)
+            self._write("app.py", _KEY)
+            self._assert_refused(["commit", "-am", "x"], cwd=link)
+
+        def from_outside():
+            self._write("app.py", _KEY)
+            self._git("add", "app.py")
+            self._assert_refused(["-C", self.repo, "commit", "-m", "x"], cwd=self.iso.root)
+
+        def after_a_conflict(start, *command):
+            self._git("checkout", "-q", start)
+            self._git(*command, check=False)
+            self._write("c.txt", _KEY)
+            self._git("add", "c.txt")
+            self._assert_refused(["commit", "-m", "x"])
+
+        for name, row in (("linked worktree", linked_worktree),
+                          ("project reached through a link", through_a_link),
+                          ("git -C from outside", from_outside),
+                          ("merge after a conflict",
+                           lambda: after_a_conflict("main", "merge", "side")),
+                          ("commit in a stopped rebase",
+                           lambda: after_a_conflict("side", "rebase", "main"))):
+            with self.subTest(name):
+                self._enrolled()
+                row()
+
+    def test_a_clean_change_is_committed(self):
+        for name, keyed, args in _CLEAN_MADE:
+            with self.subTest(name):
+                self._enrolled()
+                if keyed:
+                    self._write(keyed, _KEY)
+                    self._write("other.py", "x = 2\n")
+                before = self._head(self.repo)
+                self._git(*args)
+                self.assertNotEqual(before, self._head(self.repo))
+                self.assertEqual(self._row(self.repo)[0], "pass")
+
+    def test_an_index_that_cannot_be_used_blocks_with_a_row(self):
+        self._enrolled()
+        outside = os.path.join(self.iso.root, "outside-index")
+        shutil.copy(os.path.join(self.repo, ".git", "index"), outside)
+        another = os.path.join(self.iso.root, "another")
+        self._git("init", "-q", another, cwd=self.iso.root)
+        shutil.copy(outside, os.path.join(another, ".git", "index"))
+        self._write(".git/unreadable-index", "not an index\n")
+        hook = os.path.join(self.repo, ".git", "hooks", "pre-commit")
+        for name, index, reason in (
+                ("outside the repository", outside, _OWN),
+                ("of another repository", os.path.join(another, ".git", "index"), _OWN),
+                ("empty value", "", _OWN),
+                ("cannot be read", ".git/unreadable-index", "what is staged")):
+            with self.subTest(name):
+                r = subprocess.run(
+                    [hook], cwd=self.repo, env={**self.env, "GIT_INDEX_FILE": index},
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(r.returncode, 0, r.stderr)
+                self.assertIn(reason, r.stderr)
+                outcome, details = self._row(self.repo)
+                self.assertEqual(outcome, "block")
+                self.assertIn(reason, details)
+        self._assert_refused(["commit", "--allow-empty", "-m", "x"], GIT_INDEX_FILE=outside)
+
+    def test_gitleaks_without_the_git_subcommand_reads_the_same_index(self):
+        self._enrolled()
+        self._write("app.py", _KEY)
+        self._assert_refused(["commit", "-am", "x"], STANDIN_OLD="1")
+
+    @unittest.skipUnless(_gitleaks_available(), "gitleaks not installed")
+    def test_real_gitleaks_refuses_commit_am(self):
+        self._enrolled()
+        # Assembled here so that this file holds nothing a scanner reports.
+        self._write("app.py", "token = 'ghp_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9cF2hJ4kL6" + "'\n")
+        self._assert_refused(
+            ["commit", "-am", "x"], PATH=os.environ["PATH"], CLAGENTIC_SKIP_SECRETS_CANARY="0")
 
 
 if __name__ == "__main__":

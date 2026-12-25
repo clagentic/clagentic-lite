@@ -100,6 +100,10 @@ fi
 # Every fetch, ls-remote and push below depends on that configuration to
 # authenticate. The config-wiping scrub is ds_git_scratch_env_scrub, used
 # only inside the secrets canary's scratch-repo subshell.
+# The index git commits from: only cmd_secrets reads it, one subshell per call.
+_GATES_INDEX_SET=${GIT_INDEX_FILE+1}
+_GATES_INDEX=${GIT_INDEX_FILE-}
+_secrets_use_index() { [ -z "$_SECRETS_INDEX" ] || export GIT_INDEX_FILE="$_SECRETS_INDEX"; }
 ds_git_env_scrub
 
 # _git — run git against REPO_ROOT, not $PWD. In wrapper/repo layouts $PWD may
@@ -1526,6 +1530,18 @@ cmd_secrets() {
     cmd_log_run secrets block "gitleaks not installed (fail-closed)"
     return 1
   fi
+  # Used only when it is in this repository's own git folder, never replaced by another.
+  _SECRETS_INDEX=""
+  if [ -n "$_GATES_INDEX_SET" ]; then
+    _SECRETS_GIT_DIR=$(_git rev-parse --absolute-git-dir 2>/dev/null) || _SECRETS_GIT_DIR=""
+    _SECRETS_INDEX=$(ds_resolve_path "$_GATES_INDEX")
+    if [ -z "$_SECRETS_GIT_DIR" ] || [ -z "$_SECRETS_INDEX" ] || [ "$(dirname "$_SECRETS_INDEX")" != "$(ds_resolve_path "$_SECRETS_GIT_DIR")" ]; then
+      printf "[gates/secrets] BLOCKED: the index named by git is not this repository's own.\n" 1>&2
+      cmd_log_run secrets block "the index named by git is not this repository's own"
+      return 1
+    fi
+  fi
+
   # Build the invocation: gitleaks 8.19+ uses `gitleaks git --pre-commit --staged`;
   # older versions use `gitleaks protect --staged`. Both honor --config.
   CFG_ARG=""
@@ -1581,7 +1597,11 @@ cmd_secrets() {
   _SECRETS_STAGED=""
   _SECRETS_CURRENT_BRANCH=""
   if _git_repo_root_is_scoped; then
-    _SECRETS_STAGED=$(_git diff --cached --name-only 2>/dev/null)
+    _SECRETS_STAGED=$(_secrets_use_index; _git diff --cached --name-only 2>/dev/null) || {
+      printf '[gates/secrets] BLOCKED: git could not say what is staged.\n' 1>&2
+      cmd_log_run secrets block "git could not say what is staged"
+      return 1
+    }
     _SECRETS_CURRENT_BRANCH=$(_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
   fi
   _SECRETS_DEFAULT_BRANCH="${CLAGENTIC_DEFAULT_BRANCH:-main}"
@@ -1736,7 +1756,7 @@ cmd_secrets() {
       # as its own flag; see the comment above the branch-history call site
       # for the full version history.
       # shellcheck disable=SC2086
-      if run_bounded "$_SECRETS_TIMEOUT" -- gitleaks git --staged --pre-commit --redact --no-banner $CFG_ARG -- "$REPO_ROOT"; then
+      if (_secrets_use_index; run_bounded "$_SECRETS_TIMEOUT" -- gitleaks git --staged --pre-commit --redact --no-banner $CFG_ARG -- "$REPO_ROOT"); then
         cmd_log_run secrets pass ""
       else
         cmd_log_run secrets block "gitleaks reported findings or timed out after ${_SECRETS_TIMEOUT}s"
@@ -1760,7 +1780,7 @@ cmd_secrets() {
       # fix exists to close). The correct pin for `protect` is its own
       # `--source`/`-s` flag.
       # shellcheck disable=SC2086
-      if run_bounded "$_SECRETS_TIMEOUT" -- gitleaks protect --staged --redact --no-banner $CFG_ARG --source "$REPO_ROOT"; then
+      if (_secrets_use_index; run_bounded "$_SECRETS_TIMEOUT" -- gitleaks protect --staged --redact --no-banner $CFG_ARG --source "$REPO_ROOT"); then
         cmd_log_run secrets pass ""
       else
         cmd_log_run secrets block "gitleaks reported findings or timed out after ${_SECRETS_TIMEOUT}s"
