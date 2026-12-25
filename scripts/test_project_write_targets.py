@@ -945,8 +945,9 @@ class TestProjectWriteTargets(unittest.TestCase):
 
     def test_unenroll_of_a_moved_project(self):
         registry = os.path.join(".local", "state", "clagentic", "registry")
-        for by in ("new", "old"):
-            with self.subTest(by=by):
+        # "left": an older unenroll removed the files and kept the registry line.
+        for by, left in (("new", False), ("old", False), ("new", True), ("old", True)):
+            with self.subTest(by=by, left=left):
                 p = _Project(self)
                 work, data = os.path.join(p.root, "work"), os.path.join(p.root, "data")
                 repo, other = os.path.join(work, "proj"), os.path.join(p.root, "other")
@@ -963,8 +964,13 @@ class TestProjectWriteTargets(unittest.TestCase):
                     with open(os.path.join(p.home, registry)) as f:
                         return f.read().split()
 
+                if left:
+                    for name in (".git/hooks/pre-commit", ".git/hooks/pre-push",
+                                 ".claude/settings.json", "CLAUDE.md"):
+                        os.remove(os.path.join(moved, name))
                 rc, out = p.run("unenroll", moved if by == "new" else repo)
                 self.assertEqual(rc, 0, out)
+                self.assertIn("removed from the registry: %s" % repo, out)
                 self.assertEqual(listed(), [other], out)
                 _write(os.path.join(moved, ".env"), ': > "$HOME/used-env"\n')
                 self.program(p, moved, ["gates", "status"])
