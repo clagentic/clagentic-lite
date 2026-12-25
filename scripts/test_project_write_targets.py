@@ -984,7 +984,14 @@ class TestProjectWriteTargets(unittest.TestCase):
                     for name in os.listdir(p.home):
                         if name.startswith("used-"):
                             os.remove(os.path.join(p.home, name))
-                    rc, out = self.program(p, p.repo, argv, scanner, **env)
+                    real = shutil.which("gitleaks")
+                    if enrolled and argv == ["gates", "secrets"]:
+                        if not real:
+                            self.skipTest("the gate's own canary needs a real gitleaks")
+                        rc, out = self.program(p, p.repo, argv,
+                                               [("gitleaks", 'exec "%s" "$@"\n' % real)])
+                    else:
+                        rc, out = self.program(p, p.repo, argv, scanner, **env)
                     self.assertEqual([n for n in os.listdir(p.home) if n.startswith("used-")],
                                      [], out)
                     if enrolled:
