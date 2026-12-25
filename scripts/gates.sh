@@ -8017,18 +8017,18 @@ gate_enabled() {
 
 _GL_LATCH=${CLAGENTIC_REPO_ENV_LOADED-}; _ship_gate_list() {  # reads CLAGENTIC_GATES once; _GL_LATCH: set before the settings were loaded
   _gl=${CLAGENTIC_GATES-}; [ -n "$_gl" ] || return 0; _gl_rr=$(ds_repo_root); [ -z "$_GL_LATCH" ] || ds_enrolled "$_gl_rr" || _gl_rr=/dev/null  # that project's files were not loaded
-  _gl_at=$(grep -H '^[[:space:]]*\(export \)\{0,1\}CLAGENTIC_GATES=' "$(ds_global_config_path)" "$_gl_rr/.clagentic/config" "$_gl_rr/.env" 2>/dev/null | sed "s/:[[:space:]]*\(export \)\{0,1\}CLAGENTIC_GATES=[\"']\{0,1\}/:=/; s/[\"']\{0,1\}\([[:blank:]]\{1,\}#.*\)\{0,1\}[[:blank:]]*\$//" | while IFS= read -r _gl_l; do [ "${_gl_l##*:=}" != "$_gl" ] || printf '%s\n' "${_gl_l%:=*}"; done | tail -n 1)  # load order
+  _gl_at=$(LC_ALL=C grep -H '^[[:space:]]*\(export \)\{0,1\}CLAGENTIC_GATES=' "$(ds_global_config_path)" "$_gl_rr/.clagentic/config" "$_gl_rr/.env" 2>/dev/null | LC_ALL=C sed "s/:[[:space:]]*\(export \)\{0,1\}CLAGENTIC_GATES=[\"']\{0,1\}/:=/; s/[\"']\{0,1\}\([[:blank:]]\{1,\}#.*\)\{0,1\}[[:blank:]]*\$//" | while IFS= read -r _gl_l; do [ "${_gl_l##*:=}" != "$_gl" ] || printf '%s\n' "${_gl_l%:=*}"; done | tail -n 1)  # load order
   _gl_at="CLAGENTIC_GATES in ${_gl_at:-the environment}"
   if [ "$_gl" = "secrets,deps,sast,review,adversarial,merge-gate" ]; then
     echo "[gates/ship] $_gl_at is the list once shipped as the default: all gates run, so bleed now runs too (it only does something where there is a pattern file)"
     CLAGENTIC_GATES=""; return 0
   fi
   _gl_names='bleed|secrets|deps|sast|review|adversarial|merge-gate'
-  _gl_new=$(printf '%s' "$_gl" | tr '\n' ' ' | sed 's/, */,/g')  # a space after a comma is accepted
-  _gl_w=$(printf '%s\n' "$_gl_new" | tr ',' '\n' | grep -vxE -e "$_gl_names" -e '' | head -n 1)
-  if [ -z "$_gl_w" ] && printf '%s\n' "$_gl_new" | tr ',' '\n' | grep -qxE "$_gl_names"; then CLAGENTIC_GATES=$_gl_new; return 0; fi
-  _gl_hint=$(printf '%s' "$_gl_w" | tr '[:upper:]' '[:lower:]' | tr -s ' \t' ',,' | sed 's/^,//; s/,$//'); _gl_why="'$_gl' names no gate"
-  [ -z "$_gl_w" ] || { _gl_why="'$_gl_w' is not a gate"; printf '%s\n' "$_gl_hint" | tr ',' '\n' | grep -qvxE "$_gl_names" || _gl_why="$_gl_why (did you mean '$_gl_hint'?)"; }
+  _gl_new=$(printf '%s' "$_gl" | LC_ALL=C tr '\n' ' ' | LC_ALL=C sed 's/, */,/g')  # a space after a comma is accepted
+  _gl_w=$(printf '%s\n' "$_gl_new" | LC_ALL=C tr ',' '\n' | LC_ALL=C grep -vxE -e "$_gl_names" -e '' | head -n 1)
+  if [ -z "$_gl_w" ] && printf '%s\n' "$_gl_new" | LC_ALL=C tr ',' '\n' | LC_ALL=C grep -qxE "$_gl_names"; then CLAGENTIC_GATES=$_gl_new; return 0; fi
+  _gl_hint=$(printf '%s' "$_gl_w" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -s ' \t' ',,' | LC_ALL=C sed 's/^,//; s/,$//'); _gl_why="'$_gl' names no gate"
+  [ -z "$_gl_w" ] || { _gl_why="'$_gl_w' is not a gate"; printf '%s\n' "$_gl_hint" | LC_ALL=C tr ',' '\n' | LC_ALL=C grep -qvxE "$_gl_names" || _gl_why="$_gl_why (did you mean '$_gl_hint'?)"; }
   _gl_why="$_gl_at: $_gl_why. The gates are $_SHIP_DECLARED_GATES, separated by commas"
   echo "[gates/ship] $_gl_why. Nothing was run or pushed." 1>&2
   cmd_log_run ship block "$_gl_why"; return 1

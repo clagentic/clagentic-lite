@@ -631,6 +631,9 @@ _LISTS = [
     ("unknown word", "env", "nosuch", False, 1, None, ("'nosuch'",)),
     ("only a comma", "env", ",", False, 1, None, ("','",)),
     ("one good, one unknown", "env", "secrets,nosuch", False, 1, None, ("'nosuch'",)),
+    # bytes that are no UTF-8 (surrogate-escaped), under a UTF-8 locale
+    ("a byte that is not UTF-8", "env", "secrets,sast\udcff", False, 1, None, ("is not a gate",)),
+    ("a Latin-1 no-break space", "env", "secrets,sast\udca0", False, 1, None, ("is not a gate",)),
     ("space after a comma", "env", "secrets, deps, sast", False, 0,
      ("bleed", "review", "adversarial", "merge-gate"), ()),
     ("a chosen list", "global", "secrets,review", False, 0,
@@ -666,6 +669,11 @@ class TestShipGateList(unittest.TestCase):
                     text = ""
                     if where == "env" and value is not None:
                         env["CLAGENTIC_GATES"] = value
+                        if not value.isascii():
+                            have = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.lower()
+                            if "c.utf8" not in have.replace("-", ""):
+                                self.skipTest("no C.UTF-8 locale")
+                            env["LC_ALL"] = "C.UTF-8"
                     elif value is not None:
                         line = "CLAGENTIC_GATES='%s'\n" % value
                         if where != "project":
@@ -680,7 +688,7 @@ class TestShipGateList(unittest.TestCase):
                     f.write(text)
                 gates_sh = os.path.join(REAL_SCRIPTS_DIR, "gates.sh")
                 r = subprocess.run(["sh", "-c", _SHIP, gates_sh], cwd=work, env=env, capture_output=True,
-                                   text=True, timeout=120, stdin=subprocess.DEVNULL)
+                                   text=True, errors="surrogateescape", timeout=120, stdin=subprocess.DEVNULL)
                 out = r.stdout + r.stderr
                 self.assertEqual(r.returncode, code, out)
                 for part in says:
@@ -691,6 +699,7 @@ class TestShipGateList(unittest.TestCase):
                 pushed = _git(work, "ls-remote", "origin", "refs/heads/feature")
                 self.assertEqual(bool(pushed), code == 0, out)
                 db = sqlite3.connect(os.path.join(work, ".clagentic", "lite", "audit.db"))
+                db.text_factory = lambda b: b.decode("utf-8", "surrogateescape")
                 rows = db.execute("SELECT outcome, details FROM gate_runs WHERE gate='ship'").fetchall()
                 db.close()
                 skipped = tuple(g for g in _GATES if "skip %s (not in CLAGENTIC_GATES)" % g in out)
