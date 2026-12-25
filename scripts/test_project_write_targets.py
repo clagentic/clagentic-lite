@@ -26,7 +26,7 @@ MARK = "managed-by: clagentic"
 TOOLS = (
     "sh bash env git sed awk grep cat mv cp rm rmdir mkdir chmod ln ls find "
     "dirname basename readlink realpath mktemp tail head wc tr cut sort uniq "
-    "date stat uname id sqlite3 python3 timeout sleep touch xargs comm paste"
+    "date stat uname id sqlite3 python3 timeout sleep touch xargs comm paste dd"
 ).split()
 
 
@@ -293,7 +293,7 @@ FAILING_SOURCE = [
     ("CLAUDE.md", _own_text, "tail", "/CLAUDE.md", ["update", "--restamp"]),
     (".clagentic/lite/builder-contract.md", None, "sed", "builder-contract.template",
      ["update", "--restamp"]),
-    (".gitignore", _own_ignore, "cat", "/.gitignore", ["enroll", "--force"]),
+    (".gitignore", _own_ignore, "dd", "/.gitignore", ["enroll", "--force"]),
     # AC8: the write itself fails, for any user.
     ("CLAUDE.md", _own_text, "mktemp", ".clagentic-tmp.XXXXXX", ["update", "--restamp"]),
 ]

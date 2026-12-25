@@ -2181,11 +2181,12 @@ ds_write_file() (
   if [ -n "${2:-}" ]; then
     chmod "$2" "$_dwf_t" || exit 1
   elif [ -f "$_dwf_n" ]; then
-    cp -p "$_dwf_n" "$_dwf_t" || exit 1
+    cp -p --attributes-only "$_dwf_n" "$_dwf_t" 2>/dev/null || cp -p "$_dwf_n" "$_dwf_t" || exit 1
   else
     chmod =rw "$_dwf_t" || exit 1
   fi
-  cat > "$_dwf_t" && mv -f "$_dwf_t" "$_dwf_n"
+  # dd, not cat: a file-to-file copy can wait long on a copy-on-write disk.
+  dd bs=65536 of="$_dwf_t" 2>/dev/null && mv -f "$_dwf_t" "$_dwf_n"
 )
 
 # ds_below_resolved BASE PATH — PATH with BASE resolved, so a link in a folder
@@ -2211,6 +2212,8 @@ ds_write_shared() {
   _dws_t=$(ds_below_resolved "$1" "$_dws_t") || return 1
   ds_write_file "$_dws_t"
 }
+
+ds_copy() { for _dcp_f in "$@"; do dd if="$_dcp_f" bs=65536 2>/dev/null || return 1; done; }
 
 # ds_write_from own|shared BASE PATH MODE COMMAND [ARG...] — runs COMMAND into a
 # private temporary file and writes PATH from it only when COMMAND succeeded.
@@ -2323,8 +2326,7 @@ ds_git_dirs() {
 
 DS_REGISTRY="${HOME:-}/.local/state/clagentic/registry"
 
-# ds_enrolled ROOT — ROOT, links resolved, is in the registry, or is a proven
-# linked worktree of a project whose main folder is.
+# ds_enrolled ROOT — ROOT is registered, or a proven worktree of a project that is.
 ds_enrolled() (
   _de_r=$(cd -P "$1" 2>/dev/null && pwd -P) || exit 1
   grep -qxF "$_de_r" "$DS_REGISTRY" 2>/dev/null && exit 0

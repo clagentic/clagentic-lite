@@ -856,8 +856,7 @@ _stamp_claude_settings() {
     _claude_settings_content "$_scs_template" "$_scs_comment_sed"
 }
 
-# _claude_settings_content TEMPLATE [SED_EXPR] — the text of settings.json. The
-# render and the sed are separate steps so that neither hides the other's status.
+# _claude_settings_content TEMPLATE [SED_EXPR] — render and sed are separate steps.
 _claude_settings_content() {
   if [ -z "${2:-}" ]; then
     _render_claude_settings_body "$1"
@@ -867,10 +866,9 @@ _claude_settings_content() {
   printf '%s\n' "$_csc_raw" | sed "$2"
 }
 
-# _with_appended FILE FORMAT [ARG...] — FILE's text, when there is one, followed
-# by the formatted addition.
+# _with_appended FILE FORMAT [ARG...] — FILE's text, if any, then the addition.
 _with_appended() {
-  [ ! -f "$1" ] || cat "$1" || return 1
+  [ ! -f "$1" ] || ds_copy "$1" || return 1
   shift
   # shellcheck disable=SC2059
   printf "$@"
@@ -880,7 +878,7 @@ _with_appended() {
 # last line so the new pattern is never glued onto the user's final one.
 _with_ignore_line() {
   if [ -f "$1" ]; then
-    cat "$1" || return 1
+    ds_copy "$1" || return 1
     _wil_last=$(tail -c 1 "$1") || return 1
     [ -z "$_wil_last" ] || printf '\n'
   fi
@@ -2458,7 +2456,7 @@ _instr_write_wrapper() (
     fi
   } > "$_wcd_region" || exit 1
   ds_write_from shared "$_wcd" "$_wcd_target" "" \
-    cat "$_wcd_above" "$_wcd_region" "$_wcd_outside" || exit 1
+    ds_copy "$_wcd_above" "$_wcd_region" "$_wcd_outside" || exit 1
   say "stamped wrapper $_wcd_name: $_wcd_target" >&2
 )
 
