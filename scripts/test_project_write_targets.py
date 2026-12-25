@@ -939,6 +939,98 @@ class TestProjectWriteTargets(unittest.TestCase):
                 self.assertEqual(rc, 0, out)
                 self.assertTrue(os.path.exists(os.path.join(p.home, "used-env")), out)
                 os.remove(os.path.join(p.home, "used-env"))
+                _rc, out = self.program(p, folder, ["doctor"])
+                self.assertTrue(os.path.exists(os.path.join(p.home, "used-env")), out)
+                os.remove(os.path.join(p.home, "used-env"))
+
+    def test_unenroll_of_a_moved_project(self):
+        registry = os.path.join(".local", "state", "clagentic", "registry")
+        for by in ("new", "old"):
+            with self.subTest(by=by):
+                p = _Project(self)
+                work, data = os.path.join(p.root, "work"), os.path.join(p.root, "data")
+                repo, other = os.path.join(work, "proj"), os.path.join(p.root, "other")
+                os.makedirs(work)
+                p.init(repo)
+                p.init(other)
+                rc, out = p.run("enroll", repo, other)
+                self.assertEqual(rc, 0, out)
+                os.rename(work, data)
+                os.symlink("data", work)
+                moved = os.path.join(data, "proj")
+
+                def listed():
+                    with open(os.path.join(p.home, registry)) as f:
+                        return f.read().split()
+
+                rc, out = p.run("unenroll", moved if by == "new" else repo)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(listed(), [other], out)
+                _write(os.path.join(moved, ".env"), ': > "$HOME/used-env"\n')
+                self.program(p, moved, ["gates", "status"])
+                self.assertFalse(os.path.exists(os.path.join(p.home, "used-env")))
+                os.remove(os.path.join(moved, ".env"))
+                for argv in (["enroll", moved], ["enroll", "--force", repo]):
+                    rc, out = p.run(*argv)
+                    self.assertEqual(rc, 0, out)
+                self.assertEqual(listed(), [other, moved], out)
+
+    def test_a_tracked_database_in_a_subfolder(self):
+        p = _Project(self, files=[("sub/.clagentic/lite/memory.db", ""),
+                                  ("sub/.clagentic/lite/audit.db", "")])
+        folder = os.path.join(p.repo, "sub")
+        for argv in (["show", "memory"], ["export"]):
+            with self.subTest(argv[0]):
+                rc, out = self.program(p, folder, argv)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("git tracks", out)
+
+    def test_claude_rule_and_the_current_folder(self):
+        record = '{ printf "%s " "$@" | tr "\\n" " "; echo; } >> "$HOME/claude-args"\n'
+        client = os.path.join(self.tool, "scripts", "llm-client.sh")
+        cli = os.path.join(self.tool, "bin", "clagentic-lite")
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        folder = tempfile.mkdtemp(prefix="stub-", dir=p.root)
+        _write(os.path.join(folder, "claude"), "#!/bin/sh\n" + record)
+        os.chmod(os.path.join(folder, "claude"), 0o755)
+        env = dict(p.env, PATH=folder + os.pathsep + self.bin, CLAGENTIC_REVIEWER_CMD="claude")
+        args = os.path.join(p.home, "claude-args")
+
+        def calls(cwd, command):
+            if os.path.exists(args):
+                os.remove(args)
+            proc = subprocess.run(command, cwd=cwd, env=env, input="diff\n",
+                                  capture_output=True, text=True, timeout=120)
+            with open(args) as f:
+                found = [line for line in f.read().split("\n") if "--print" in line]
+            self.assertTrue(found, proc.stdout + proc.stderr)
+            return found
+
+        # A git folder inside a clone that names the enrolled project as its work tree.
+        held = os.path.join(p.root, "held")
+        _git(env, p.root, "init", "-q", "--bare", held)
+        for key, value in (("core.bare", "false"), ("core.worktree", p.repo)):
+            _git(env, p.root, "config", "--file", os.path.join(held, "config"), key, value)
+        for command in ([cli, "doctor"], [client, "review"]):
+            with self.subTest("elsewhere", command=command[-1]):
+                for call in calls(held, command):
+                    self.assertIn("--setting-sources user", call)
+        sub, tree = os.path.join(p.repo, "sub"), os.path.join(p.root, "wt")
+        os.makedirs(sub)
+        _git(env, p.repo, "worktree", "add", "-q", tree, "-b", "side")
+        wrapper = os.path.join(p.root, "wrap")
+        _write(os.path.join(wrapper, ".clagentic-project"), p.repo + "\n")
+        for cwd in (sub, tree, wrapper):
+            with self.subTest("own", cwd=os.path.basename(cwd)):
+                for call in calls(cwd, [client, "review"]):
+                    self.assertNotIn("--setting-sources", call)
+
+    def test_shared_file_named_in_another_spelling(self):
+        p = _Project(self, [("CLAUDE.md", ".claude/Settings.json")],
+                     [(".claude/Settings.json", '{"$comment": "%s"}\n' % MARK)])
+        self.assert_refused(p, ["enroll", p.repo], "CLAUDE.md", {})
 
     def test_a_folder_without_its_own_git_entry_is_no_project(self):
         p = _Project(self)
@@ -1077,6 +1169,8 @@ class TestProjectWriteTargets(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(p.home, "used-env")))
             rc, out = self.program(p, odd, ["enroll"])
             self.assertNotEqual(rc, 0, out)
+            self.program(p, odd, ["doctor"])
+            self.assertFalse(os.path.exists(os.path.join(p.home, "used-env")))
         with self.subTest("a path that ends in a newline"):
             odd = p.repo + "\n"
             p.init(odd)
