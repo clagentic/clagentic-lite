@@ -52,7 +52,10 @@ export DS_WSL
 # pointer written by `clagentic-lite enroll` when the user enrolled a nested repo
 # from a wrapper directory.
 ds_repo_root() {
-  _drr=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  _drr=$(git rev-parse --show-toplevel 2>/dev/null && echo x) || _drr=""
+  _drr=${_drr%??}  # git's newline and the x, so that a name's own newline stays
+  case "$_drr" in *"
+") return ;; esac
   if [ -n "$_drr" ]; then
     printf '%s' "$_drr"
     return
