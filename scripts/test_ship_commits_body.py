@@ -1030,6 +1030,7 @@ class TestShipBoundText(unittest.TestCase):
     def _bound(self, limit, text):
         env = os.environ.copy()
         env.update(source_env(gates=True))
+        env["CLAGENTIC_PROJECT_ROOT"] = _Env(self).repo
         script = ". '%s'\n_ship_bound_text %d \"$1\"\n" % (GATES_SH, limit)
         return subprocess.run(["sh", "-c", script, GATES_SH, text], capture_output=True,
                               text=True, env=env, timeout=60)

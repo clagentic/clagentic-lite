@@ -3,7 +3,7 @@
 # Blocks writes to the default branch, outside the repo, or to sensitive paths.
 # Exit 2 = block.
 #
-# managed-by: clagentic · clagentic-hooks-version: v7
+# managed-by: clagentic · clagentic-hooks-version: v8
 # Source of truth: share/hook-shims/pre-write-guard.sh.template. Materialized
 # into $CLAGENTIC_LITE_HOME/.claude/hooks/pre-write-guard.sh at `init`/`update`
 # time via __CLAGENTIC_LITE_HOME__ substitution (bin/clagentic-lite
@@ -91,7 +91,7 @@ fi
 # repo-scope check. Resolve against REPO_ROOT (the path doesn't have to exist;
 # we just want a canonical absolute form).
 if command -v python3 >/dev/null 2>&1 && [ -n "$REPO_ROOT" ]; then
-  PATH_TARGET=$(python3 -c '
+  PATH_TARGET=$(python3 -I -c '
 import os, sys
 root = sys.argv[1]
 raw = sys.argv[2]

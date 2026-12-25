@@ -28,6 +28,8 @@ fi
 [ -n "$REPO_ROOT" ] || { echo "memory.sh: not in a git repo" 1>&2; exit 1; }
 
 DB="$REPO_ROOT/.clagentic/lite/memory.db"
+ds_state_folder_check "$REPO_ROOT" || exit 1
+ds_may_open_databases "$REPO_ROOT" || exit 1
 mkdir -p "$REPO_ROOT/.clagentic/lite"
 
 # _mem_repo_root_is_scoped — true only when REPO_ROOT itself is the git repo
@@ -446,7 +448,7 @@ cmd_seed_demo() {
 # not a per-repo semantic choice), so skipping ds_load_env for `init`
 # specifically closes the pre-trust execution window with no material
 # behavior change. Every other subcommand (log-turn, recall, summarize-turn,
-# digest, seed-demo) is reachable only post-enrollment (hook shims/operator
+# digest, seed-demo) gets the repo layer unless the command latched it off (hook shims/operator
 # already working in an enrolled repo) and still gets the full, unchanged
 # ds_load_env exactly as before this fold-in.
 if [ "${1:-}" != "init" ]; then

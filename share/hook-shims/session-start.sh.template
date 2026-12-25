@@ -10,7 +10,7 @@
 #
 # Non-blocking — any failure exits 0 silently.
 #
-# managed-by: clagentic · clagentic-hooks-version: v7
+# managed-by: clagentic · clagentic-hooks-version: v8
 # Source of truth: share/hook-shims/session-start.sh.template. Materialized
 # into $CLAGENTIC_LITE_HOME/.claude/hooks/session-start.sh at `init`/`update`
 # time via __CLAGENTIC_LITE_HOME__ substitution (bin/clagentic-lite
@@ -53,7 +53,7 @@ fi
 # ---- 1. Recent session summaries ----------------------------------------
 
 RECENT=""
-if [ -f "$MEMORY_DB" ]; then
+if [ -f "$MEMORY_DB" ] && ds_may_open_databases "${MEMORY_DB%/.clagentic/lite/memory.db}" 2>/dev/null; then
   RECENT=$(sqlite3 "$MEMORY_DB" \
     "SELECT '[' || ts || '] ' || summary FROM turns ORDER BY ts DESC LIMIT 3;" 2>/dev/null || true)
 fi

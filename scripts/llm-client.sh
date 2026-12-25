@@ -106,6 +106,8 @@ if [ -n "${CLAGENTIC_PROJECT_ROOT:-}" ]; then
 else
   REPO_ROOT=$(ds_repo_root || pwd)
 fi
+ds_state_folder_check "$REPO_ROOT" || exit 1
+ds_may_open_databases "$REPO_ROOT" || exit 1
 AUDIT_DB="$REPO_ROOT/.clagentic/lite/audit.db"
 
 # _llm_repo_root_is_scoped — true (exit 0) only when REPO_ROOT itself is the
@@ -871,7 +873,7 @@ resolve_step() {
       _mj_tier="$TIER"
       # "default" -> read default_tier from the file, then look up that tier.
       if [ "$_mj_tier" = "default" ] && command -v python3 >/dev/null 2>&1; then
-        _mj_default=$(python3 -c "
+        _mj_default=$(python3 -I -c "
 import json,sys
 try:
   d=json.load(open('$_mjson'))
@@ -881,7 +883,7 @@ except: pass
         [ -n "$_mj_default" ] && _mj_tier="$_mj_default"
       fi
       if command -v python3 >/dev/null 2>&1; then
-        MODEL=$(python3 -c "
+        MODEL=$(python3 -I -c "
 import json,sys
 try:
   d=json.load(open('$_mjson'))
@@ -1236,13 +1238,13 @@ invoke_claude() {
     # shellcheck disable=SC2086
     ( unset CLAUDE_CODE_SESSION_ID
       cat "$INPUT_FILE" | $DS_TIMEOUT_CMD "$CALL_TIMEOUT" $CLAUDE_ROUTER_ENV_ENSURE claude --print $OUTPUT_FORMAT_FLAG $BARE_FLAG --model "$MODEL" \
-        $SYSTEM_PROMPT_FLAG "$(cat "$PROMPT_FILE")" $TOOLS_FLAGS ) \
+        $SYSTEM_PROMPT_FLAG "$(cat "$PROMPT_FILE")" $TOOLS_FLAGS $(ds_claude_setting_flags) ) \
       > "$OUTPUT_FILE" 2> "$ERR_FILE" || _claude_exit=$?
   else
     # shellcheck disable=SC2086
     ( unset CLAUDE_CODE_SESSION_ID
       cat "$INPUT_FILE" | $DS_TIMEOUT_CMD "$CALL_TIMEOUT" $CLAUDE_ROUTER_ENV_ENSURE claude --print $OUTPUT_FORMAT_FLAG $BARE_FLAG \
-        $SYSTEM_PROMPT_FLAG "$(cat "$PROMPT_FILE")" $TOOLS_FLAGS ) \
+        $SYSTEM_PROMPT_FLAG "$(cat "$PROMPT_FILE")" $TOOLS_FLAGS $(ds_claude_setting_flags) ) \
       > "$OUTPUT_FILE" 2> "$ERR_FILE" || _claude_exit=$?
   fi
   EXIT_CODE=$_claude_exit
@@ -1803,7 +1805,7 @@ invoke_router() {
   # "working_dir" is REPO_ROOT (lr-4a6268) -- see this function's own doc
   # comment "REPO-SCOPING" for why, and the 4xx handling below for what
   # happens if the router rejects it.
-  python3 -c '
+  python3 -I -c '
 import json, sys
 
 model, combined_path, out_path, working_dir = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -1883,7 +1885,7 @@ open(out_path, "w").write(json.dumps(body))
   # expected shape here -- if the router ever returned one anyway, the
   # absence of a text block below is treated as a parse failure, same as any
   # other malformed response, not silently accepted.
-  if ! python3 -c '
+  if ! python3 -I -c '
 import json, sys
 
 resp_path, out_path = sys.argv[1], sys.argv[2]
@@ -2105,7 +2107,7 @@ _llm_auth_mode_preflight() {
   # resolved. Emits its result as newline-delimited "key=value" lines (see
   # the function's own PYTHON3-SHELL CONTRACT doc comment above) -- never
   # mutates any file it reads.
-  _lamp_result=$(python3 - "$_lamp_cache_dir" <<'PY' 2>/dev/null
+  _lamp_result=$(python3 -I - "$_lamp_cache_dir" <<'PY' 2>/dev/null
 import configparser
 import datetime
 import glob
@@ -2582,7 +2584,7 @@ _llm_turn_diagnostics() {
   [ -s "$_ltd_file" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
 
-  python3 -c '
+  python3 -I -c '
 import json, sys
 
 try:
@@ -2690,7 +2692,7 @@ _llm_unwrap_json_envelope() {
   [ -s "$_luje_file" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
 
-  python3 - "$_luje_file" "$_luje_role" <<'PY'
+  python3 -I - "$_luje_file" "$_luje_role" <<'PY'
 import json
 import re
 import sys
@@ -2910,7 +2912,7 @@ validate_output() {
         # THREE call sites or they will drift, which is this repo's
         # documented failure mode (the build_gate_summary duplicate,
         # PR-B/lr-7047bf).
-        python3 - "$F" "$ROLE" <<'PY' 2>/dev/null
+        python3 -I - "$F" "$ROLE" <<'PY' 2>/dev/null
 import json, sys
 
 def findings_valid(lst):

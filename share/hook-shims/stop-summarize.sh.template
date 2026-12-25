@@ -7,7 +7,7 @@
 # session_id, transcript_path, and stop_hook_active. We read it before
 # detaching so the payload is captured before the parent closes stdin.
 #
-# managed-by: clagentic · clagentic-hooks-version: v7
+# managed-by: clagentic · clagentic-hooks-version: v8
 # Source of truth: share/hook-shims/stop-summarize.sh.template. Materialized
 # into $CLAGENTIC_LITE_HOME/.claude/hooks/stop-summarize.sh at `init`/`update`
 # time via __CLAGENTIC_LITE_HOME__ substitution (bin/clagentic-lite
@@ -48,6 +48,9 @@ ds_load_env 2>/dev/null || true
 
 DEBOUNCE="${CLAGENTIC_SUMMARIZE_DEBOUNCE_SEC:-20}"
 REPO_ROOT=$(ds_repo_root || pwd)
+# A linked state folder: nothing is written for this project.
+ds_state_folder_check "$REPO_ROOT" || exit 0
+ds_may_open_databases "$REPO_ROOT" 2>/dev/null || exit 0
 PAYLOAD=$(cat 2>/dev/null || true)
 
 # Pull transcript_path / session_id via real JSON parsing — NOT sed, which
@@ -85,7 +88,7 @@ LOCK="$REPO_ROOT/.clagentic/lite/stop-summarize.lock"
     exit 0
   fi
 
-  LAST_TURN=$(python3 - "$TRANSCRIPT" <<'PY' 2>/dev/null
+  LAST_TURN=$(python3 -I - "$TRANSCRIPT" <<'PY' 2>/dev/null
 import json, sys
 last = None
 for line in open(sys.argv[1], errors="replace"):
@@ -186,9 +189,10 @@ PY
   # Write handoff frame — best-effort, must not block or error.
   # Disabled by CLAGENTIC_DISABLE_HANDOFF=1.
   if [ "${CLAGENTIC_DISABLE_HANDOFF:-0}" != "1" ]; then
+    ds_state_folder_check "$REPO_ROOT" || exit 0  # it may have changed by now
     HANDOFF_FILE="$REPO_ROOT/.clagentic/lite/handoff.md"
     HANDOFF_TS=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "unknown")
-    python3 - "$HANDOFF_FILE" "$HANDOFF_TS" "$SESSION_ID" "$SUMMARY" "$LAST_TURN" <<'PY' 2>/dev/null || true
+    python3 -I - "$HANDOFF_FILE" "$HANDOFF_TS" "$SESSION_ID" "$SUMMARY" "$LAST_TURN" <<'PY' 2>/dev/null || true
 import sys, re, os
 
 handoff_file = sys.argv[1]

@@ -52,7 +52,10 @@ export DS_WSL
 # pointer written by `clagentic-lite enroll` when the user enrolled a nested repo
 # from a wrapper directory.
 ds_repo_root() {
-  _drr=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  _drr=$(git rev-parse --show-toplevel 2>/dev/null && echo x) || _drr=""
+  _drr=${_drr%??}  # git's newline and the x, so that a name's own newline stays
+  case "$_drr" in *"
+") return ;; esac
   if [ -n "$_drr" ]; then
     printf '%s' "$_drr"
     return
@@ -183,10 +186,9 @@ ds_load_global_env() {
 # process the moment this function is called with that repo as
 # ds_repo_root()'s result. That is fine, by design, for the POST-enrollment
 # runtime scripts (gates.sh, llm-client.sh, memory.sh, smoke.sh, every hook
-# shim) — they only ever run against a repo the operator already
-# deliberately enrolled (hooks fire from inside that repo's own git
-# lifecycle; gates.sh/memory.sh/llm-client.sh are invoked by those hooks or
-# by an operator who has already chosen to work in that repo). It is NOT
+# shim): hooks are wired by enroll, the command latches this layer off
+# outside an enrolled project (_cli_latch_repo_env), and scripts started
+# directly are for enrolled projects. It is NOT
 # fine to call this unconditionally from bin/clagentic-lite's own top-level
 # CLI dispatch, because that runs BEFORE any trust decision exists: an
 # operator who merely clones an unfamiliar repo and runs `clagentic-lite
@@ -234,10 +236,9 @@ ds_load_repo_env() {
 # runtime entry point EXCEPT bin/clagentic-lite calls (hooks, gates.sh,
 # llm-client.sh, memory.sh, smoke.sh) — unchanged behavior, unchanged
 # contract, from before the ds_load_global_env/ds_load_repo_env split
-# (lr-33fb89 fold-in). Those entry points only ever run post-enrollment
-# (see ds_load_repo_env's docstring for why that precondition holds for
-# them) so combining both loads unconditionally remains correct and safe
-# there.
+# (lr-33fb89 fold-in). The hooks are wired by enroll; through the command, the
+# dispatch latches the per-repo layer off where the project is not enrolled
+# (_cli_latch_repo_env). Scripts started directly are for enrolled projects.
 #
 # bin/clagentic-lite does NOT call this combined function — see its own
 # call site (ds_load_global_env, then a registry-gated ds_load_repo_env)
@@ -663,6 +664,9 @@ ds_audit_log() {
   [ -n "$RR" ] || return 0
   DB="$RR/.clagentic/lite/audit.db"
   [ -f "$DB" ] || return 0
+  # Silent: the callers are guards, which go on blocking.
+  [ -z "$(ds_state_folder_link "$RR")" ] || return 0
+  ds_may_open_databases "$RR" 2>/dev/null || return 0
   G_ESC=$(ds_sql_escape "$GATE")
   O_ESC=$(ds_sql_escape "$OUTCOME")
   D_ESC=$(ds_sql_escape "$DETAILS")
@@ -688,7 +692,7 @@ ds_json_field() {
     jq -r --arg f "$FIELD" '.[$f] // empty' 2>/dev/null
     return $?
   elif command -v python3 >/dev/null 2>&1; then
-    python3 -c '
+    python3 -I -c '
 import json, sys
 try:
     obj = json.load(sys.stdin)
@@ -743,7 +747,7 @@ ds_agent_is_builder() {
 # JSON escape sequence.
 ds_json_escape() {
   if command -v python3 >/dev/null 2>&1; then
-    printf '%s' "$1" | python3 -c '
+    printf '%s' "$1" | python3 -I -c '
 import sys, json
 raw = sys.stdin.read()
 # json.dumps produces a quoted string; strip the surrounding quotes.
@@ -905,7 +909,7 @@ ds_offer_install() {
     case "$_OI_REPLY" in
       y|Y|yes|YES)
         # exec the install command; eval needed because hint may be multi-word
-        if eval "$_OI_HINT"; then
+        if (cd / && eval "$_OI_HINT"); then  # from /: nothing of this folder is taken
           printf '  %s installed\n' "$_OI_NAME"
           return 0
         else
@@ -2033,7 +2037,7 @@ ds_resolve_path() {
     _drp_out=$(readlink -f "$1" 2>/dev/null || true)
   fi
   if [ -z "$_drp_out" ] && command -v python3 >/dev/null 2>&1; then
-    _drp_out=$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$1" 2>/dev/null || true)
+    _drp_out=$(python3 -I -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$1" 2>/dev/null || true)
   fi
   printf '%s' "${_drp_out:-$1}"
 }
@@ -2079,4 +2083,378 @@ _bounded_failure_reason() {
   else
     printf 'failed (exit %s)' "$_bfr_rc"
   fi
+}
+
+# ---------------------------------------------------------------- project write targets
+#
+# Every write, mode change and delete in a project goes through these. Own
+# places may not be a link at any step; CLAUDE.md and AGENTS.md may be one.
+# A link in a folder above BASE or ROOT is followed; none below is.
+
+# Control characters are dropped: a message can carry a name found on disk.
+ds_target_msg() { printf '[clagentic-lite] WARN: %s\n' "$(printf '%s' "$*" | LC_ALL=C tr -d '[:cntrl:]')" 1>&2; }
+
+# ds_sh_quote TEXT — TEXT as one word of a command that is printed to be run.
+ds_sh_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# ds_own_path BASE PATH — PATH lies below BASE and no step of it is a link.
+ds_own_path() {
+  case "$2" in
+    "$1") return 0 ;;
+    "$1"/*) : ;;
+    *) ds_target_msg "$2 is not below $1; left alone"; return 1 ;;
+  esac
+  _dop_rest="${2#"$1"/}"; _dop_at="$1"
+  while [ -n "$_dop_rest" ]; do
+    _dop_part="${_dop_rest%%/*}"
+    if [ "$_dop_part" = "$_dop_rest" ]; then _dop_rest=""; else _dop_rest="${_dop_rest#*/}"; fi
+    case "$_dop_part" in
+      ''|.) continue ;;
+      ..) ds_target_msg "$2 is not below $1; left alone"; return 1 ;;
+    esac
+    _dop_at="$_dop_at/$_dop_part"
+    if [ -L "$_dop_at" ]; then
+      ds_target_msg "$_dop_at is a link; clagentic-lite does not write or delete through it. Replace it with a real file or folder, then run the command again"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# ds_parent_resolved BASE PATH — prints PATH (relative to BASE) with its parent
+# folder resolved and its last name kept.
+ds_parent_resolved() {
+  case "$2" in /*) _dpr_p="$2" ;; *) _dpr_p="$1/$2" ;; esac
+  _dpr_d=$(cd -P "${_dpr_p%/*}/" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "${_dpr_d%/}" "${_dpr_p##*/}"
+}
+
+# ds_shared_target ROOT FILE — prints the file a write of CLAUDE.md or
+# AGENTS.md lands in.
+ds_shared_target() {
+  if [ ! -L "$2" ]; then
+    if [ -d "$2" ]; then ds_target_msg "$2 is a folder; left alone"; return 1; fi
+    ds_own_path "$1" "$2" || return 1
+    printf '%s\n' "$2"
+    return 0
+  fi
+  _dst_t="$2"; _dst_n=0
+  while [ -L "$_dst_t" ] && [ "$_dst_n" -lt 40 ]; do
+    _dst_l=$(readlink "$_dst_t"; echo x); _dst_l="${_dst_l%??}"
+    # A name with a newline cannot be handed on unchanged.
+    case "$_dst_l" in *'
+'*) _dst_t=""; break ;; esac
+    _dst_t=$(ds_parent_resolved "${_dst_t%/*}" "$_dst_l") || break
+    _dst_n=$((_dst_n + 1))
+  done
+  _dst_g=$(git -C "$1" rev-parse --git-dir 2>/dev/null) || _dst_g=".git"
+  case "$_dst_g" in /*) : ;; *) _dst_g="$1/$_dst_g" ;; esac
+  _dst_g=$(cd -P "$_dst_g" 2>/dev/null && pwd -P) || _dst_g="$1/.git"
+  _dst_r=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  if [ -n "$_dst_t" ] && [ ! -L "$_dst_t" ] && [ -f "$_dst_t" ]; then
+    _dst_w=$(printf '%s' "${_dst_t#"$_dst_r"/}" | tr '[:upper:]' '[:lower:]')
+    case "$_dst_t//$_dst_w" in
+      "$_dst_g"/*|*/.git/*|*//.claude/settings.json|*//.claude/commands/*|*//.clagentic/*)
+        ds_target_msg "$2 is a link to a file that git or clagentic-lite writes; it is not written. Replace it with a real file, then run the command again"
+        return 1 ;;
+      "$_dst_r"/*) printf '%s\n' "$_dst_t"; return 0 ;;
+    esac
+  fi
+  ds_target_msg "$2 is a link that does not lead to a file of this project; it is not written. Replace it with a real file, then run the command again"
+  return 1
+}
+
+# ds_write_file TARGET [MODE] — replaces an already checked TARGET with stdin.
+# The old mode is kept; a new file gets the umask default unless MODE is given.
+ds_write_file() (
+  # ./ keeps a name with a leading dash from being read as an option.
+  _dwf_d="${1%/*}"; _dwf_d="${_dwf_d:-/}"; _dwf_n="./${1##*/}"
+  if ! { cd -P "$_dwf_d" 2>/dev/null && [ "$(pwd -P)" = "$_dwf_d" ]; }; then
+    ds_target_msg "$_dwf_d is missing or is not the folder that was checked; $1 is not written"
+    exit 1
+  fi
+  if [ -L "$_dwf_n" ] || [ -d "$_dwf_n" ]; then
+    ds_target_msg "$1 is a link or a folder; not written"
+    exit 1
+  fi
+  if [ -f "$_dwf_n" ] && [ ! -w "$_dwf_n" ]; then
+    ds_target_msg "$1 is not writable"
+    exit 1
+  fi
+  _dwf_t=$(mktemp "./.clagentic-tmp.XXXXXX") || { ds_target_msg "cannot write in $_dwf_d"; exit 1; }
+  trap 'rm -f "$_dwf_t"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if [ -n "${2:-}" ]; then
+    chmod "$2" "$_dwf_t" || exit 1
+  elif [ -f "$_dwf_n" ]; then
+    cp -p --attributes-only "$_dwf_n" "$_dwf_t" 2>/dev/null || cp -p "$_dwf_n" "$_dwf_t" || exit 1
+  else
+    chmod =rw "$_dwf_t" || exit 1
+  fi
+  # dd, not cat: a file-to-file copy can wait long on a copy-on-write disk.
+  dd bs=65536 of="$_dwf_t" 2>/dev/null && mv -f "$_dwf_t" "$_dwf_n"
+)
+
+# ds_below_resolved BASE PATH — PATH with BASE resolved, so a link in a folder
+# above the project does not matter. A PATH not below BASE is printed as given.
+ds_below_resolved() {
+  _dbr_b=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  case "$2" in
+    "$1"/*) printf '%s/%s\n' "${_dbr_b%/}" "${2#"$1"/}" ;;
+    *) printf '%s\n' "$2" ;;
+  esac
+}
+
+# ds_write_own BASE PATH [MODE] / ds_write_shared ROOT FILE — the input is a
+# complete file, never a pipe: a writer cannot see that its producer failed.
+ds_write_own() {
+  ds_own_path "$1" "$2" || return 1
+  _dwo_p=$(ds_below_resolved "$1" "$2") || return 1
+  ds_write_file "$_dwo_p" "${3:-}"
+}
+
+ds_write_shared() {
+  _dws_t=$(ds_shared_target "$1" "$2") || return 1
+  _dws_t=$(ds_below_resolved "$1" "$_dws_t") || return 1
+  ds_write_file "$_dws_t"
+}
+
+ds_copy() { for _dcp_f in "$@"; do dd if="$_dcp_f" bs=65536 2>/dev/null || return 1; done; }
+
+# ds_write_from own|shared BASE PATH MODE COMMAND [ARG...] — runs COMMAND into a
+# private temporary file and writes PATH from it only when COMMAND succeeded.
+# set -e does not reach COMMAND: it reports every failure in its own status.
+ds_write_from() (
+  _dwx_kind="$1"; _dwx_base="$2"; _dwx_path="$3"; _dwx_mode="$4"; shift 4
+  _dwx_t=$(mktemp "${TMPDIR:-/tmp}/clagentic-new.XXXXXX") \
+    || { ds_target_msg "no temporary file; $_dwx_path is left as it was"; exit 1; }
+  trap 'rm -f "$_dwx_t"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if ! "$@" > "$_dwx_t"; then
+    ds_target_msg "the new content of $_dwx_path could not be produced; it is left as it was"
+    exit 1
+  fi
+  if [ "$_dwx_kind" = "shared" ]; then
+    ds_write_shared "$_dwx_base" "$_dwx_path" < "$_dwx_t"
+  else
+    ds_write_own "$_dwx_base" "$_dwx_path" "$_dwx_mode" < "$_dwx_t"
+  fi
+)
+
+ds_mkdir_own() {
+  ds_own_path "$1" "$2" || return 1
+  mkdir -p "$2"
+}
+
+# ds_rm_own BASE PATH [-r]
+ds_rm_own() {
+  ds_own_path "$1" "$2" || return 1
+  if [ "${3:-}" = "-r" ]; then rm -rf -- "$2"; else rm -f -- "$2"; fi
+}
+
+ds_chmod_own() {
+  ds_own_path "$1" "$2" || return 1
+  chmod "$3" "$2"
+}
+
+ds_rmdir_own() {
+  ds_own_path "$1" "$2" || return 1
+  rmdir "$2"
+}
+
+# ds_unlink_own BASE PATH — removes PATH, itself a link or not.
+ds_unlink_own() {
+  ds_own_path "$1" "$(dirname "$2")/." || return 1
+  rm -f -- "$2"
+}
+
+# ds_link_own BASE PATH TARGET — PATH becomes a link to TARGET; a link already
+# there is replaced, never followed.
+ds_link_own() {
+  ds_own_path "$1" "$(dirname "$2")/." || return 1
+  ln -sfn "$3" "$2"
+}
+
+# ds_mv_own BASE FROM TO
+ds_mv_own() {
+  ds_own_path "$1" "$2" || return 1
+  ds_own_path "$1" "$3" || return 1
+  mv "$2" "$3"
+}
+
+# ds_git_dirs REPO — sets DS_GIT_DIR and DS_GIT_COMMON, resolved, when the git
+# folder git reports is this work tree's own.
+ds_git_dirs() {
+  _dgd_w=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  [ -e "$_dgd_w/.git" ] || { ds_target_msg "$1 has no .git of its own; it is not a project for clagentic-lite"; return 1; }
+  _dgd_real=0
+  [ ! -L "$_dgd_w/.git" ] && [ -d "$_dgd_w/.git" ] && _dgd_real=1
+  _dgd_g=$(git -C "$_dgd_w" rev-parse --git-dir 2>/dev/null) || _dgd_g=""
+  _dgd_c=$(git -C "$_dgd_w" rev-parse --git-common-dir 2>/dev/null) || _dgd_c=""
+  case "$_dgd_g" in ''|/*) : ;; *) _dgd_g="$_dgd_w/$_dgd_g" ;; esac
+  case "$_dgd_c" in ''|/*) : ;; *) _dgd_c="$_dgd_w/$_dgd_c" ;; esac
+  _dgd_g=$(cd -P "$_dgd_g" 2>/dev/null && pwd -P) || _dgd_g=""
+  _dgd_c=$(cd -P "$_dgd_c" 2>/dev/null && pwd -P) || _dgd_c=""
+  # A .git folder that git passes over leaves git reporting an outer repository.
+  if [ "$_dgd_real" -eq 1 ] && [ "$_dgd_g" != "$_dgd_w/.git" ]; then
+    ds_target_msg "$_dgd_w/.git is not a valid git folder; nothing is written there"
+    return 1
+  fi
+  [ -n "$_dgd_g" ] && [ -n "$_dgd_c" ] || { ds_target_msg "$1 is not a git repository"; return 1; }
+  _dgd_own=0
+  if [ "$_dgd_real" -eq 1 ]; then
+    _dgd_own=1
+  elif [ -f "$_dgd_g/gitdir" ] \
+    && [ "$(ds_parent_resolved "$_dgd_g" "$(cat "$_dgd_g/gitdir")")" = "$_dgd_w/.git" ]; then
+    _dgd_own=1
+  else
+    # git keeps the key in config.worktree under sparse checkout.
+    _dgd_cw=$(git config --file "$_dgd_g/config.worktree" core.worktree 2>/dev/null) \
+      || _dgd_cw=$(git config --file "$_dgd_g/config" core.worktree 2>/dev/null) || _dgd_cw=""
+    case "$_dgd_cw" in ''|/*) : ;; *) _dgd_cw="$_dgd_g/$_dgd_cw" ;; esac
+    if [ -n "$_dgd_cw" ] && [ "$(cd -P "$_dgd_cw" 2>/dev/null && pwd -P)" = "$_dgd_w" ]; then
+      _dgd_own=1
+    fi
+  fi
+  if [ "$_dgd_own" -ne 1 ]; then
+    _dgd_way="If it is this project's own, run: git config --file $(ds_sh_quote "$_dgd_g/config") core.worktree $(ds_sh_quote "$_dgd_w")"
+    [ ! -f "$_dgd_g/gitdir" ] || _dgd_way="If this is a worktree of yours that was moved, run in it: git worktree repair"
+    ds_target_msg "$_dgd_w/.git names the git folder $_dgd_g, which does not name this work tree back; nothing is written there. $_dgd_way"
+    return 1
+  fi
+  if [ "$_dgd_c" != "$_dgd_g" ] && [ "$(dirname "$_dgd_g")" != "$_dgd_c/worktrees" ]; then
+    ds_target_msg "$_dgd_g/commondir names $_dgd_c, which is another repository; nothing is written there. Remove that commondir file, then run the command again"
+    return 1
+  fi
+  DS_GIT_DIR="$_dgd_g"
+  DS_GIT_COMMON="$_dgd_c"
+  return 0
+}
+
+DS_REGISTRY="${HOME:-}/.local/state/clagentic/registry"
+
+# ds_registered ROOT — a resolved ROOT is in the registry, also under the path it
+# had before a folder above it became a link. A path with a newline never is.
+ds_registered() {
+  [ -n "$1" ] && [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] || return 1
+  grep -qxF "$1" "$DS_REGISTRY" 2>/dev/null && return 0
+  [ -f "$DS_REGISTRY" ] || return 1
+  while IFS= read -r _drg_l || [ -n "$_drg_l" ]; do
+    [ -n "$_drg_l" ] && [ "$(cd -P "$_drg_l" 2>/dev/null && pwd -P)" = "$1" ] && return 0
+  done < "$DS_REGISTRY"
+  return 1
+}
+
+# ds_deregister ROOT — rewrites the registry without the lines that lead to the
+# resolved ROOT. A line whose folder is gone stays.
+ds_deregister() {
+  [ -f "$DS_REGISTRY" ] || return 0
+  while IFS= read -r _drg_l || [ -n "$_drg_l" ]; do
+    if [ "$_drg_l" = "$1" ] || [ "$(cd -P "$_drg_l" 2>/dev/null && pwd -P)" = "$1" ]; then
+      # Said only for a line kept under another path, which an older version left.
+      [ "$_drg_l" = "$1" ] || printf '[clagentic-lite] removed from the registry: %s\n' "$_drg_l" 1>&2
+    else
+      printf '%s\n' "$_drg_l" || return 1
+    fi
+  done < "$DS_REGISTRY" > "$DS_REGISTRY.tmp" && mv "$DS_REGISTRY.tmp" "$DS_REGISTRY"
+}
+
+# ds_enrolled ROOT — ROOT is registered, or a proven worktree of a project that is.
+ds_enrolled() (
+  _de_r=$(cd -P "$1" 2>/dev/null && pwd -P) || exit 1
+  ds_registered "$_de_r" && exit 0
+  [ -f "$_de_r/.git" ] || exit 1
+  ds_git_env_scrub
+  ds_git_dirs "$_de_r" 2>/dev/null || exit 1
+  [ "$DS_GIT_DIR" != "$DS_GIT_COMMON" ] && [ "${DS_GIT_COMMON##*/}" = ".git" ] \
+    && ds_registered "${DS_GIT_COMMON%/.git}"
+)
+
+# ds_claude_setting_flags — claude keeps a folder's own settings only when the
+# folder is an enrolled project's, lies below it, or holds it, as a wrapper does.
+ds_claude_setting_flags() {
+  _dcf_r=$(ds_git_env_scrub; ds_repo_root)
+  if [ -n "$_dcf_r" ] && ds_enrolled "$_dcf_r"; then
+    _dcf_r=$(cd -P "$_dcf_r" && pwd -P)
+    _dcf_h=$(pwd -P && echo x); _dcf_h="${_dcf_h%??}"  # a name's own newline stays
+    case "$_dcf_h/" in "$_dcf_r"/*) return 0 ;; esac
+    case "$_dcf_r/" in "$_dcf_h"/*) return 0 ;; esac
+  fi
+  printf '%s' '--setting-sources user'
+}
+
+ds_may_open_databases() { ds_enrolled "$1" || { ds_state_folder_check "$1" && ds_databases_check "$1"; }; }
+
+# ds_git_ls_files DIR ARG... — ls-files with core.fsmonitor off. A git that knows
+# GIT_NO_LAZY_FETCH starts no fetch; an older git is refused every transport and
+# is given no bundle.
+ds_git_ls_files() { _dgl_d="$1"; shift; GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=_ git -C "$_dgl_d" -c core.fsmonitor=false -c fetch.bundleURI= ls-files "$@"; }
+
+# ds_databases_check ROOT — false, saying why, when a database of ROOT has a side
+# file beside it, is tracked by git or, unless ROOT is a git top, is another user's.
+ds_databases_check() {
+  _dbc_bad=0
+  for _dbc_s in journal wal shm; do
+    for _dbc_f in "$1/.clagentic/lite/memory.db-$_dbc_s" "$1/.clagentic/lite/audit.db-$_dbc_s"; do
+      [ -e "$_dbc_f" ] || [ -L "$_dbc_f" ] || continue
+      ds_target_msg "$_dbc_f is already there, so the database beside it is not opened; keep a copy of the database and of this file first, it may hold your last entries; then remove the file and run the command again"
+      _dbc_bad=1
+    done
+  done
+  # Asked without case, since some file systems open another spelling. A
+  # submodule at either folder holds its files in another repository.
+  # git is asked from the folder with the .git entry, never from a git folder. It
+  # is not told where the git folder is, so that its check of the owner stays, and
+  # it starts no program for this question. Zero bytes end its answers.
+  _dbc_r=$(cd -P "$1" 2>/dev/null && pwd -P && echo x) || return "$_dbc_bad"
+  _dbc_r="${_dbc_r%??}"
+  _dbc_g="$_dbc_r"
+  while [ -n "$_dbc_g" ] && [ ! -e "$_dbc_g/.git" ]; do _dbc_g="${_dbc_g%/*}"; done
+  # Git answers for the owner of a folder it names as its top. For any other the
+  # owner is asked here, as git does it: root also takes what its sudo caller owns.
+  if [ -e "$1/.clagentic" ] \
+     && [ "$(ds_git_env_scrub; git -C "$_dbc_r" rev-parse --show-toplevel 2>/dev/null)" != "$_dbc_r" ]; then
+    _dbc_u=$(id -u) && _dbc_w="$_dbc_u" && { [ "$_dbc_u" != 0 ] || _dbc_w="${SUDO_UID:-0}"; } \
+      && _dbc_o=$(find "$1/.clagentic" -maxdepth 2 ! -user "$_dbc_u" ! -user "$_dbc_w" 2>/dev/null) && [ -z "$_dbc_o" ] \
+      || { ds_target_msg "$1/.clagentic belongs to another user, or its owner cannot be read; its databases are not opened"; return 1; }
+  fi
+  [ -e "$_dbc_g/.git" ] || return "$_dbc_bad"
+  _dbc_b="${_dbc_r#"$_dbc_g"}"; _dbc_b="${_dbc_b#/}"
+  # A newline inside a name becomes a space, then each zero byte a newline. The
+  # substitution is a subshell, so its traps remove the file on a signal too.
+  _dbc_ls=$(
+    _dbc_z=$(mktemp "${TMPDIR:-/tmp}/clagentic-index.XXXXXX") || exit 1
+    trap 'rm -f "$_dbc_z"' EXIT
+    trap 'exit 1' HUP INT TERM
+    ds_git_env_scrub
+    ds_git_ls_files "${_dbc_g:-/}" -s -z -- ":(icase,literal)${_dbc_b:+$_dbc_b/}.clagentic" >"$_dbc_z" 2>/dev/null \
+      && LC_ALL=C tr '\n\0' ' \n' < "$_dbc_z"
+  ) || { ds_target_msg "cannot read the git index of $1"; return 1; }
+  _dbc_t=$(printf '%s\n' "$_dbc_ls" | LC_ALL=C awk -F '\t' '
+    { p = tolower($NF) }
+    p ~ /(^|\/)\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $NF }
+    /^160000 / && p ~ /(^|\/)\.clagentic(\/lite)?$/ { print $NF }') || return 1
+  if [ -n "$_dbc_t" ]; then
+    ds_target_msg "git tracks $(printf '%s' "$_dbc_t" | tr '\n' ' ') in $1. Lite keeps its databases local, and does not open databases that come with a repository. Remove them from the project (git rm, commit), then run the command again; keep a copy first if the databases are in use"
+    _dbc_bad=1
+  fi
+  return "$_dbc_bad"
+}
+
+# ds_state_folder_link ROOT — the first link among .clagentic, lite and the
+# entries directly in lite; the rest of .clagentic is only read.
+ds_state_folder_link() {
+  if [ -L "$1/.clagentic" ]; then
+    printf '%s\n' "$1/.clagentic"
+  else
+    find "$1/.clagentic/lite" -maxdepth 1 -type l 2>/dev/null | head -n 1 | LC_ALL=C tr -d '\001-\011\013-\037\177'
+  fi
+}
+
+# ds_state_folder_check ROOT — no such link, or a refusal that says the way out.
+ds_state_folder_check() {
+  _dsf_l=$(ds_state_folder_link "$1")
+  [ -z "$_dsf_l" ] && return 0
+  ds_target_msg "$_dsf_l is a link; clagentic-lite does not write through it, and commits and pushes here are refused until it is gone. Remove the link, then run: clagentic-lite enroll --force $(ds_sh_quote "$1")"
+  return 1
 }

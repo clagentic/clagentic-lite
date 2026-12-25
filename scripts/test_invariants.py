@@ -1538,5 +1538,134 @@ class TestRoleTableSweepCatchesADeliberateDisagreement(unittest.TestCase):
         )
 
 
+# ------------------------------------------------- INV-10: project write targets
+
+# Names bin/clagentic-lite gives to paths inside an enrolled project. A write,
+# delete or mode change on one of them goes through a ds_*_own / ds_write_shared
+# primitive (scripts/platform.sh).
+_PROJECT_PATH_VARS = (
+    "_canon|_rpath|_ra_path|_mpath|_wcd|_wcd_target|_is_dir|_is_file|_iwn_file|_rnb_file|"
+    "_rwr_wrapper|_rwr_ptr|_sws_wrapper|_sws_claude_dir|_sws_target|_sws_gi|_rot_path|"
+    "_rot_cs|_dot|_old_dot|_new_dot|_claude_dir|_hooks_dir|_hd|_rs_hd|_ss_target|_eip_file|"
+    "_eip_repo|_contract_file|_contract_target|_ra_contract|_ra_cs|_cs_file|_cs_target|"
+    "_cm_file|_gi|_scs_target|_hf"
+)
+_PROJECT_VAR = r'"\$\{?(?:%s)\b' % _PROJECT_PATH_VARS
+_DIRECT_PROJECT_WRITE = re.compile(
+    r'(?:>>?\s*|(?<![\w-])(?:cp|mv|rm|rmdir|mkdir|ln|chmod)\s[^|;&]*)' + _PROJECT_VAR
+)
+
+
+def _find_direct_project_writes(lines):
+    return [(n, line.strip()) for n, line in enumerate(lines, 1)
+            if not line.lstrip().startswith("#") and _DIRECT_PROJECT_WRITE.search(line)]
+
+
+# A writer cannot see that the command feeding it failed, so nothing is piped
+# into one.
+_PIPE_INTO_WRITER = re.compile(
+    r'(?<!\|)\|(?!\|)(?:\s|\\\n)*ds_write_(?:own|shared|file)\b'
+)
+
+
+def _find_pipes_into_a_writer(text):
+    code = "\n".join(l for l in text.split("\n") if not l.lstrip().startswith("#"))
+    return _PIPE_INTO_WRITER.findall(code)
+
+
+class TestProjectWritesGoThroughThePrimitive(unittest.TestCase):
+    def test_no_pipe_into_a_writer(self):
+        for rel in ("bin/clagentic-lite", "scripts/platform.sh"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                self.assertEqual(_find_pipes_into_a_writer(f.read()), [])
+        for bad in ('cat x | ds_write_own "$b" "$p"',
+                    'render \\\n  | ds_write_shared "$b" "$p"',
+                    '{ a; b; } |\n    ds_write_file "$p"'):
+            self.assertEqual(len(_find_pipes_into_a_writer(bad)), 1, bad)
+        for good in ('ds_write_own "$b" "$p" < "$t"', 'a || ds_write_own "$b" "$p" < "$t"'):
+            self.assertEqual(_find_pipes_into_a_writer(good), [], good)
+
+    def test_no_direct_project_write_in_the_cli(self):
+        with open(os.path.join(TOOL_HOME, "bin", "clagentic-lite")) as f:
+            self.assertEqual(_find_direct_project_writes(f.readlines()), [])
+
+    def test_sweep_flags_each_direct_form(self):
+        bad = ['printf x > "$_gi"', 'printf x >> "$_cm_file"', 'cp "$t" "$_is_dir/CLAUDE.md"',
+               'mv -f "$t" "$_cs_target"', 'rm -rf -- "$_dot"', 'mkdir -p "$_claude_dir"',
+               'ln -sfn "$x" "$_claude_dir/commands"', 'chmod +x "$_ss_target"']
+        self.assertEqual(len(_find_direct_project_writes(bad)), len(bad))
+        good = ['ds_mkdir_own "$_canon" "$_dot"', 'printf x | ds_write_own "$_canon" "$_gi"']
+        self.assertEqual(_find_direct_project_writes(good), [])
+
+    def test_ls_files_starts_and_fetches_nothing(self):
+        for rel in ("bin/clagentic-lite", "scripts/platform.sh"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                for line in f.read().split("\n"):
+                    rest = line.replace("ds_git_ls_files", "")
+                    if line.lstrip().startswith("#") or not re.search(r"\bls-files\b", rest):
+                        continue
+                    for part in ("GIT_NO_LAZY_FETCH=1 ", "GIT_ALLOW_PROTOCOL=_ ",
+                                 "-c core.fsmonitor=false", "-c fetch.bundleURI= "):
+                        self.assertIn(part, line)
+
+    def test_inline_python_is_isolated(self):
+        bare = re.compile(r"(?m)^[^#\n]*\bpython3[\"']? +(?:-c|-(?=\s|$))")
+        names = ["bin/clagentic-lite"] + ["scripts/" + n for n in
+                                          ("gates.sh", "llm-client.sh", "platform.sh")]
+        hooks = os.path.join(TOOL_HOME, "share", "hook-shims")
+        names += ["share/hook-shims/" + n for n in os.listdir(hooks) if n.endswith(".sh.template")]
+        for rel in names:
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                self.assertEqual(bare.findall(f.read()), [])
+        for bad in ('x=$(python3 -c "import json")', 'python3 - "$f" <<EOF', "a | python3 -c '"):
+            self.assertEqual(len(bare.findall(bad)), 1, bad)
+        for good in ("python3 -I -c x", 'python3 -I - "$f"', "# python3 -c x", "python3 -m pip"):
+            self.assertEqual(bare.findall(good), [], good)
+
+    def test_every_database_opener_asks_first(self):
+        opens = re.compile(r"(?m)^[^#\n]*(?:sqlite3 (?:-[a-z]+ (?:'[^']*' )?)*\"\$|ds_sqlite3 |sqlite3\.connect)")
+        found = []
+        for folder in ("bin", "scripts", os.path.join("share", "hook-shims")):
+            for name in os.listdir(os.path.join(TOOL_HOME, folder)):
+                # smoke.sh works on this checkout's own databases.
+                if name.startswith("test_") or name.endswith(".py") or name == "smoke.sh":
+                    continue
+                path = os.path.join(TOOL_HOME, folder, name)
+                if os.path.isfile(path):
+                    with open(path) as f:
+                        text = f.read()
+                    if opens.search(text):
+                        found.append(name)
+                        self.assertIn("ds_may_open_databases", text, name)
+        self.assertGreaterEqual(len(found), 8, found)
+
+    def test_the_check_stands_before_the_first_write(self):
+        # A script checks at its top level, before any write made there; a hook
+        # checks before its first write.
+        for rel in ("scripts/gates.sh", "scripts/memory.sh", "scripts/llm-client.sh"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                text = f.read()
+                check = re.search(r'(?m)^ds_state_folder_check "\$REPO_ROOT"', text)
+                self.assertIsNotNone(check)
+                self.assertIsNone(re.search(r'(?m)^(?:mkdir|sqlite3) ', text[:check.start()]))
+        for rel in ("share/hook-shims/stop-summarize.sh.template",
+                    "share/hook-shims/post-tool-nudge.sh.template"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                text = f.read()
+                first = re.search(
+                    r'(?m)^[^#\n]*(?:\bmkdir |>>? *"\$(?:LOCK|AUDIT_DB)"|sqlite3 )', text)
+                self.assertLess(text.index('ds_state_folder_check "$REPO_ROOT"'), first.start())
+        with open(os.path.join(TOOL_HOME, "scripts", "platform.sh")) as f:
+            body = f.read().split("\nds_audit_log() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(body.index("ds_state_folder_link"), body.index("ds_sqlite3 "))
+
+    def test_runtime_writers_check_the_state_folder(self):
+        for rel in ("scripts/gates.sh", "scripts/memory.sh", "scripts/llm-client.sh",
+                    "share/hook-shims/stop-summarize.sh.template",
+                    "share/hook-shims/post-tool-nudge.sh.template"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                self.assertIn('ds_state_folder_check "$REPO_ROOT"', f.read())
+
+
 if __name__ == "__main__":
     unittest.main()

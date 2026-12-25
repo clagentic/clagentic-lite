@@ -6,7 +6,7 @@
 # asking the user to recall them manually.
 # Non-blocking — any failure exits 0 silently.
 #
-# managed-by: clagentic · clagentic-hooks-version: v7
+# managed-by: clagentic · clagentic-hooks-version: v8
 # Source of truth: share/hook-shims/prompt-inject.sh.template. Materialized
 # into $CLAGENTIC_LITE_HOME/.claude/hooks/prompt-inject.sh at `init`/`update`
 # time via __CLAGENTIC_LITE_HOME__ substitution (bin/clagentic-lite
@@ -96,6 +96,7 @@ _sql_like_escape() {
 # the visible ordering. (AGENTS.md hc-2026-06-01-litemem, tome #552.)
 MATCHES=""
 _use_fts=0
+ds_may_open_databases "$PWD" 2>/dev/null || exit 0
 if [ "${CLAGENTIC_DISABLE_FTS:-0}" != "1" ]; then
   _fts_exists=$(sqlite3 "$MEMORY_DB" \
     "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='turns_fts';" 2>/dev/null || echo 0)

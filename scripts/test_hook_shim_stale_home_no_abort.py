@@ -119,8 +119,16 @@ class TestHookShimSurvivesStaleHomeUnderDash(unittest.TestCase):
             "PATH": "/usr/bin:/bin",
             "HOME": tempfile.mkdtemp(prefix="clagentic-test-hookshim-home-"),
         }
+        # A folder of its own with a memory database: a hook that needs one goes
+        # on to the check this file is about, wherever the tests are started.
+        folder = tempfile.mkdtemp(prefix="clagentic-test-hookshim-cwd-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(shutil.rmtree, minimal_env["HOME"], True)
+        os.makedirs(os.path.join(folder, ".clagentic", "lite"))
+        open(os.path.join(folder, ".clagentic", "lite", "memory.db"), "w").close()
         proc = subprocess.run(
             [DASH, template_path],
+            cwd=folder,
             input=stdin_payload,
             env=minimal_env,
             capture_output=True,
