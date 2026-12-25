@@ -625,7 +625,9 @@ _LISTS = [
     ("spaces only", "global", "secrets deps sast", False, 1, None,
      ("'secrets deps sast'", "'secrets,deps,sast'")),
     ("capital letter", "global", "Secrets", False, 1, None, ("'Secrets'", "'secrets'")),
-    ("capital letter in the project", "project", "Secrets", False, 1, None, ("'Secrets'", "'secrets'")),
+    ("capital letter in the project", "project", "Secrets", False, 1, None,
+     (".clagentic/config: 'Secrets'", "'secrets'")),
+    ("project settings not loaded", "latched", "Secrets", False, 1, None, ("lite/config: 'Secrets'",)),
     ("unknown word", "env", "nosuch", False, 1, None, ("'nosuch'",)),
     ("only a comma", "env", ",", False, 1, None, ("','",)),
     ("one good, one unknown", "env", "secrets,nosuch", False, 1, None, ("'nosuch'",)),
@@ -666,9 +668,12 @@ class TestShipGateList(unittest.TestCase):
                         env["CLAGENTIC_GATES"] = value
                     elif value is not None:
                         line = "CLAGENTIC_GATES='%s'\n" % value
-                        if where == "global":
+                        if where != "project":
                             text = line
-                        else:
+                        if where == "latched":  # as the command leaves a project that is not enrolled
+                            env["CLAGENTIC_REPO_ENV_LOADED"] = "1"
+                            _put(os.path.join(work, ".clagentic"), "config", line)
+                        if where == "project":
                             settings = os.path.join(work, ".clagentic", "config")
                             text = line
                 with open(settings, "w") as f:

@@ -8015,9 +8015,9 @@ gate_enabled() {
   esac
 }
 
-_ship_gate_list() {  # reads CLAGENTIC_GATES once; non-zero when it cannot be read as meant
-  _gl=${CLAGENTIC_GATES-}; [ -n "$_gl" ] || return 0
-  _gl_at=$(grep -l '^[[:space:]]*\(export \)\{0,1\}CLAGENTIC_GATES=' "$(ds_global_config_path)" "$(ds_repo_root)/.clagentic/config" "$(ds_repo_root)/.env" 2>/dev/null | tail -n 1)  # load order, last wins
+_GL_LATCH=${CLAGENTIC_REPO_ENV_LOADED-}; _ship_gate_list() {  # reads CLAGENTIC_GATES once; _GL_LATCH: set before the settings were loaded
+  _gl=${CLAGENTIC_GATES-}; [ -n "$_gl" ] || return 0; _gl_rr=$(ds_repo_root); [ -z "$_GL_LATCH" ] || ds_enrolled "$_gl_rr" || _gl_rr=/dev/null  # that project's files were not loaded
+  _gl_at=$(grep -H '^[[:space:]]*\(export \)\{0,1\}CLAGENTIC_GATES=' "$(ds_global_config_path)" "$_gl_rr/.clagentic/config" "$_gl_rr/.env" 2>/dev/null | sed "s/:[[:space:]]*\(export \)\{0,1\}CLAGENTIC_GATES=[\"']\{0,1\}/:=/; s/[\"']\{0,1\}\([[:blank:]]\{1,\}#.*\)\{0,1\}[[:blank:]]*\$//" | while IFS= read -r _gl_l; do [ "${_gl_l##*:=}" != "$_gl" ] || printf '%s\n' "${_gl_l%:=*}"; done | tail -n 1)  # load order
   _gl_at="CLAGENTIC_GATES in ${_gl_at:-the environment}"
   if [ "$_gl" = "secrets,deps,sast,review,adversarial,merge-gate" ]; then
     echo "[gates/ship] $_gl_at is the list once shipped as the default: all gates run, so bleed now runs too (it only does something where there is a pattern file)"
