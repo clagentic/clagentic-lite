@@ -23,8 +23,8 @@ from scripts.test_project_write_targets import TOOLS, _git, _write
 
 COMMANDS = ["recall x", "remember n", "show memory", "export", "gates status", "gates secrets",
             "gates audit-vocab-lint", "gates review", "doctor", "enroll", "unenroll --purge"]
-MORE_COMMANDS = ["show gates", "list", "rotate", "update", "update --restamp", "enroll --force",
-                 "unenroll"] + ["gates " + name for name in (
+# update is left out: it works through the registry and pulls the tool itself, not the folder.
+MORE_COMMANDS = ["show gates", "list", "rotate", "enroll --force", "unenroll"] + ["gates " + name for name in (
                      "init", "digest", "log-run g pass d", "bleed", "deps", "sast", "adversarial",
                      "merge-gate", "evaluate", "profile", "render-review", "render-manifest",
                      "dispositions-lint", "deferrals-lint", "pre-push", "ship")]
@@ -32,6 +32,8 @@ MORE_COMMANDS = ["show gates", "list", "rotate", "update", "update --restamp", "
 NOT_ENROLLED = ["clone", "subfolder", "bare folder", "git folder naming another project",
                 "bare folder with a pointer", "worktree of a clone", "moved and unenrolled"]
 ENROLLED = ["enrolled", "enrolled subfolder", "enrolled worktree", "enrolled and moved"]
+# A folder name that git quotes, with a space in it.
+SUB = "d\u00e9p\u00f4t a"
 
 # The text a database of the project holds.
 AUTHOR = "TEXT-FROM-THE-PROJECT"
@@ -86,6 +88,7 @@ class _Situation:
     """One situation in its own folder, rebuilt from a copy for every command."""
 
     def __init__(self, case, name, kind):
+        case = case if isinstance(case, type) else type(case)
         self.root = tempfile.mkdtemp(prefix="row-", dir=case.scratch)
         self.iso = IsolatedEnv(root=self.root, git_project=False)
         self.home = self.iso.home
@@ -102,7 +105,10 @@ class _Situation:
             "CLAGENTIC_%s_CMD=claude\n" % role for role in
             ("BUILDER", "REVIEWER", "AUDITOR", "GATE", "SUMMARIZER")))
         self.start = self._build(name, PLANT[kind])
-        self.project = os.path.dirname(self.start) if name == "subfolder" else self.start
+        # The folders whose databases and report a command here could touch.
+        self.folders = [self.start]
+        if name == "subfolder":
+            self.folders.append(os.path.dirname(self.start))
         self.template = self.root + ".template"
         shutil.copytree(self.work, self.template + "/work", symlinks=True)
         shutil.copytree(self.home, self.template + "/home", symlinks=True)
@@ -119,7 +125,8 @@ class _Situation:
         self.git(repo, "commit", "-qm", "c")
 
     def run(self, command, cwd):
-        return subprocess.run([self.cli] + command.split(), cwd=cwd, env=self.env,
+        argv = [self.cli] + command.split() if isinstance(command, str) else command
+        return subprocess.run(argv, cwd=cwd, env=self.env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
 
@@ -164,7 +171,7 @@ class _Situation:
             start = clone(plant(source))
         elif name == "subfolder":
             start = os.path.join(clone(plant(source) + [
-                "sub/" + f for f in plant(os.path.join(source, "sub"))]), "sub")
+                SUB + "/" + f for f in plant(os.path.join(source, SUB))]), SUB)
         elif name == "bare folder":
             start = os.path.join(clone(self._bare_inside(source, ".", plant)), "x")
         elif name == "git folder naming another project":
@@ -215,13 +222,13 @@ class _Situation:
             shutil.copytree(os.path.join(self.template, part), target, symlinks=True)
 
     def databases(self):
-        state = os.path.join(self.project, ".clagentic", "lite")
         found = {}
-        for name in ("memory.db", "audit.db"):
-            path = os.path.join(state, name)
-            if os.path.isfile(path):
-                with open(path, "rb") as f:
-                    found[name] = f.read()
+        for folder in self.folders:
+            for name in ("memory.db", "audit.db"):
+                path = os.path.join(folder, ".clagentic", "lite", name)
+                if os.path.isfile(path):
+                    with open(path, "rb") as f:
+                        found[path] = f.read()
         return found
 
     def taken(self, command):
@@ -230,14 +237,16 @@ class _Situation:
         before = self.databases()
         out = self.run(command, self.start).stdout
         seen = {name[len("used-"):] for name in os.listdir(self.home) if name.startswith("used-")}
-        report = os.path.join(self.project, ".clagentic", "lite", "report.html")
-        if os.path.isfile(report):
-            with open(report, errors="replace") as f:
-                out += f.read()
+        for folder in self.folders:
+            report = os.path.join(folder, ".clagentic", "lite", "report.html")
+            if os.path.isfile(report):
+                with open(report, errors="replace") as f:
+                    out += f.read()
         if AUTHOR in out:
             seen.add("database")
         # unenroll --purge removes the state folder, which opens nothing.
-        if before and not command.startswith("unenroll") and self.databases() != before:
+        removes = isinstance(command, str) and command.startswith("unenroll")
+        if before and not removes and self.databases() != before:
             seen.add("database")
         return seen
 
@@ -250,7 +259,7 @@ class TestCommandSituations(unittest.TestCase):
         cls.tool = shared_tool_home()
         cls.bin = os.path.join(cls.scratch, "bin")
         os.makedirs(cls.bin)
-        for tool in TOOLS:
+        for tool in TOOLS + ["gtimeout"]:
             found = shutil.which(tool)
             if found:
                 os.symlink(found, os.path.join(cls.bin, tool))
@@ -275,6 +284,14 @@ class TestCommandSituations(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=max(4, os.cpu_count() or 4)) as pool:
             cls.taken = dict(pool.map(measure, rows))
+
+    def test_each_kind_of_trap_can_be_seen(self):
+        # Without this, a command that takes nothing would prove nothing.
+        bare = _Situation(self, "bare folder", "settings")
+        self.assertIn("module", bare.taken(["python3", "-c", "import json"]))
+        self.assertIn("git-setting", bare.taken(["git", "status"]))
+        enrolled = _Situation(self, "enrolled", "databases")
+        self.assertIn("database", enrolled.taken("show memory"))
 
     def test_a_project_that_is_not_enrolled_gives_nothing(self):
         for kind in PLANT:

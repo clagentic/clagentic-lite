@@ -12,6 +12,7 @@ import os
 import pty
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -1009,6 +1010,46 @@ class TestProjectWriteTargets(unittest.TestCase):
                 rc, out = self.program(p, folder, argv)
                 self.assertNotEqual(rc, 0, out)
                 self.assertIn("git tracks", out)
+
+    def test_a_tracked_database_below_a_folder_of_any_name(self):
+        # Names that git quotes in an answer, or that read as an option or a pattern.
+        names = ["sub", "donn\u00e9es", "a b", 'a"b', "a\\b", "-dash", "[x]*", "end\n"]
+        for name in names:
+            p = _Project(self)
+            upstream = os.path.join(p.root, "named")
+            p.init(upstream)
+            state = os.path.join(upstream, name, ".clagentic", "lite")
+            os.makedirs(state)
+            for database in ("memory.db", "audit.db"):
+                con = sqlite3.connect(os.path.join(state, database))
+                con.executescript(
+                    "create table turns(id integer primary key, ts text, session_id text,"
+                    " branch text, summary text, tags text, source text);"
+                    "insert into turns values(1,'t','s','b','TEXT-FROM-THE-PROJECT','x','manual');")
+                con.close()
+            _git(p.env, upstream, "add", "-f", "-A")
+            _git(p.env, upstream, "commit", "-qm", "c")
+            clone = os.path.join(p.root, "named-clone")
+            _git(p.env, p.root, "clone", "-q", upstream, clone)
+            for argv in (["show", "memory"], ["export"]):
+                with self.subTest(name=name, command=argv[0]):
+                    rc, out = self.program(p, os.path.join(clone, name), argv)
+                    self.assertNotEqual(rc, 0, out)
+                    self.assertNotIn("TEXT-FROM-THE-PROJECT", out)
+                    self.assertIn("git tracks", out)
+
+    def test_unenroll_when_the_registry_cannot_be_written(self):
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        # A folder where the new registry would be written stops every user.
+        os.mkdir(os.path.join(p.home, ".local", "state", "clagentic", "registry.tmp"))
+        rc, out = p.run("unenroll", "--purge", p.repo)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("still registered", out)
+        self.assertNotIn("unenrolled:", out)
+        self.assertTrue(os.path.isfile(os.path.join(p.repo, ".clagentic", "lite", "memory.db")), out)
+        self.assertIn(p.repo, p.registry())
 
     def test_claude_rule_and_the_current_folder(self):
         record = '{ printf "%s " "$@" | tr "\\n" " "; echo; } >> "$HOME/claude-args"\n'
