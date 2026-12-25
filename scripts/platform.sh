@@ -2280,12 +2280,13 @@ ds_mv_own() {
 # folder git reports is this work tree's own.
 ds_git_dirs() {
   _dgd_w=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  [ -e "$_dgd_w/.git" ] || { ds_target_msg "$1 has no .git of its own; it is not a project for clagentic-lite"; return 1; }
   _dgd_real=0
   [ ! -L "$_dgd_w/.git" ] && [ -d "$_dgd_w/.git" ] && _dgd_real=1
   _dgd_g=$(git -C "$_dgd_w" rev-parse --git-dir 2>/dev/null) || _dgd_g=""
   _dgd_c=$(git -C "$_dgd_w" rev-parse --git-common-dir 2>/dev/null) || _dgd_c=""
-  case "$_dgd_g" in /*) : ;; *) _dgd_g="$_dgd_w/$_dgd_g" ;; esac
-  case "$_dgd_c" in /*) : ;; *) _dgd_c="$_dgd_w/$_dgd_c" ;; esac
+  case "$_dgd_g" in ''|/*) : ;; *) _dgd_g="$_dgd_w/$_dgd_g" ;; esac
+  case "$_dgd_c" in ''|/*) : ;; *) _dgd_c="$_dgd_w/$_dgd_c" ;; esac
   _dgd_g=$(cd -P "$_dgd_g" 2>/dev/null && pwd -P) || _dgd_g=""
   _dgd_c=$(cd -P "$_dgd_c" 2>/dev/null && pwd -P) || _dgd_c=""
   # A .git folder that git passes over leaves git reporting an outer repository.
@@ -2326,15 +2327,27 @@ ds_git_dirs() {
 
 DS_REGISTRY="${HOME:-}/.local/state/clagentic/registry"
 
+# ds_registered ROOT — a resolved ROOT is in the registry, also under the path it
+# had before a folder above it became a link. A path with a newline never is.
+ds_registered() {
+  [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] || return 1
+  grep -qxF "$1" "$DS_REGISTRY" 2>/dev/null && return 0
+  [ -f "$DS_REGISTRY" ] || return 1
+  while IFS= read -r _drg_l; do
+    [ -n "$_drg_l" ] && [ "$(cd -P "$_drg_l" 2>/dev/null && pwd -P)" = "$1" ] && return 0
+  done < "$DS_REGISTRY"
+  return 1
+}
+
 # ds_enrolled ROOT — ROOT is registered, or a proven worktree of a project that is.
 ds_enrolled() (
   _de_r=$(cd -P "$1" 2>/dev/null && pwd -P) || exit 1
-  grep -qxF "$_de_r" "$DS_REGISTRY" 2>/dev/null && exit 0
+  ds_registered "$_de_r" && exit 0
   [ -f "$_de_r/.git" ] || exit 1
   ds_git_env_scrub
   ds_git_dirs "$_de_r" 2>/dev/null || exit 1
   [ "$DS_GIT_DIR" != "$DS_GIT_COMMON" ] && [ "${DS_GIT_COMMON##*/}" = ".git" ] \
-    && grep -qxF "${DS_GIT_COMMON%/.git}" "$DS_REGISTRY" 2>/dev/null
+    && ds_registered "${DS_GIT_COMMON%/.git}"
 )
 
 ds_may_open_databases() { ds_enrolled "$1" || ds_databases_check "$1"; }
@@ -2352,11 +2365,10 @@ ds_databases_check() {
   done
   # Asked without case, since some file systems open another spelling. A
   # submodule at either folder holds its files in another repository.
-  # A folder that is no repository tracks nothing.
-  _dbc_ls=$(ds_git_env_scrub; git -C "$1" ls-files -s -- ':(icase).clagentic' 2>/dev/null) || {
-    [ -e "$1/.git" ] || return "$_dbc_bad"
-    ds_target_msg "cannot read the git index of $1"; return 1
-  }
+  # git lists files only for a folder with a .git entry of its own.
+  [ -e "$1/.git" ] || return "$_dbc_bad"
+  _dbc_ls=$(ds_git_env_scrub; git -C "$1" ls-files -s -- ':(icase).clagentic' 2>/dev/null) \
+    || { ds_target_msg "cannot read the git index of $1"; return 1; }
   _dbc_t=$(printf '%s\n' "$_dbc_ls" | awk -F '\t' '
     { p = tolower($2) }
     p ~ /^\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $2 }

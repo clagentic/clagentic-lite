@@ -367,6 +367,9 @@ _cli_latch_repo_env() {
   _clr_root=$(ds_repo_root)
   [ -z "$_clr_root" ] || ! ds_enrolled "$_clr_root" || return 0
   export CLAGENTIC_REPO_ENV_LOADED=1
+  [ -n "$_clr_root" ] || return 0
+  # Before anything hands over: git takes settings from such a folder itself.
+  [ -e "$_clr_root/.git" ] || die "$_clr_root has no .git of its own and is not enrolled; nothing is run there"
   [ -f "$_clr_root/.clagentic/config" ] || [ -f "$_clr_root/.env" ] || return 0
   warn "the settings of $_clr_root were not used: it is not enrolled (run \`clagentic-lite enroll\` there)"
 }
@@ -3714,7 +3717,7 @@ _project_targets_check() {
   ds_git_dirs "$_ptc_r" || return 1
   # A first enroll goes by the registry alone, a worktree included.
   [ "$_ptc_mode" != "enroll" ] \
-    || grep -qxF "$(cd -P "$_ptc_r" && pwd -P)" "$REGISTRY" 2>/dev/null \
+    || ds_registered "$(cd -P "$_ptc_r" && pwd -P)" \
     || ds_databases_check "$_ptc_r" || _ptc_bad=1
   _ptc_force=0
   [ "$_ptc_mode" = "enroll" ] && _ptc_force="${ENROLL_FORCE:-0}"
