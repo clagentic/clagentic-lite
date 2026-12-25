@@ -4074,7 +4074,7 @@ _enroll_one() {
   # These cause perpetual dirty state and polluted commits.
   _tracked_ephemeral=""
   if git -C "$_canon" rev-parse --git-dir >/dev/null 2>&1; then
-    _tracked_ephemeral=$(git -C "$_canon" -c core.fsmonitor=false ls-files \
+    _tracked_ephemeral=$(ds_git_ls_files "$_canon" \
       '.clagentic/lite/audit.db' '.clagentic/lite/memory.db' \
       '.clagentic/lite/builder-contract.md' '.clagentic/lite/last-review.json' \
       '.clagentic/lite/last-adversarial.md' '.clagentic/lite/last-merge-gate.json' \

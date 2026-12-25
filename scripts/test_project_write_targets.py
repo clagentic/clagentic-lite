@@ -1113,6 +1113,36 @@ class TestProjectWriteTargets(unittest.TestCase):
                     _rc, out = self.program(p, folder, argv)
                     self.assertFalse(os.path.exists(os.path.join(p.home, "used-remote")), out)
 
+    def test_the_limit_on_fetching_stays_at_that_one_question(self):
+        p = _Project(self)
+        remote = os.path.join(p.root, "remote.git")
+        _git(p.env, p.root, "clone", "-q", "--bare", p.repo, remote)
+        _git(p.env, p.repo, "remote", "set-url", "origin", remote)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        _write(os.path.join(p.repo, ".clagentic", "bleed-patterns"), "NEVER-PRESENT\n")
+        # The remote moves on; only a fetch can bring that here.
+        other = os.path.join(p.root, "other")
+        _git(p.env, p.root, "clone", "-q", remote, other)
+        _git(p.env, other, "commit", "-q", "--allow-empty", "-m", "more")
+        _git(p.env, other, "push", "-q", "origin", "main")
+        _git(p.env, p.repo, "checkout", "-q", "-b", "side")
+        record = ('if [ "${GIT_ALLOW_PROTOCOL+set}" ]; then echo "$*" >> "$HOME/limited"; fi\n'
+                  'exec "%s" "$@"\n' % os.path.join(self.bin, "git"))
+        rc, out = self.program(p, p.repo, ["gates", "bleed"], [("git", record)])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(_git(p.env, p.repo, "rev-parse", "origin/main"),
+                         _git(p.env, other, "rev-parse", "HEAD"), out)
+        self.assertFalse(os.path.exists(os.path.join(p.home, "limited")), out)
+        # A project that is not enrolled: only the question about tracked databases.
+        clone = _Project(self)
+        _rc, out = self.program(clone, clone.repo, ["remember", "n"], [("git", record)])
+        limited = os.path.join(clone.home, "limited")
+        self.assertTrue(os.path.isfile(limited), out)
+        with open(limited) as f:
+            for line in f.read().splitlines():
+                self.assertIn("ls-files", line)
+
     def test_unenroll_when_the_registry_cannot_be_written(self):
         p = _Project(self)
         rc, out = p.run("enroll", p.repo)

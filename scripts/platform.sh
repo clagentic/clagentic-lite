@@ -2385,6 +2385,9 @@ ds_claude_setting_flags() {
 
 ds_may_open_databases() { ds_enrolled "$1" || ds_databases_check "$1"; }
 
+# ds_git_ls_files DIR ARG... — starts no program and fetches nothing.
+ds_git_ls_files() { _dgl_d="$1"; shift; GIT_ALLOW_PROTOCOL= git -C "$_dgl_d" -c core.fsmonitor=false ls-files "$@"; }
+
 # ds_databases_check ROOT — false, saying why, when a database of ROOT came with
 # the repository: one with a side file beside it, or one that git tracks.
 ds_databases_check() {
@@ -2409,13 +2412,17 @@ ds_databases_check() {
     _dbc_g="${_dbc_g%/*}"
   done
   _dbc_b="${_dbc_r#"$_dbc_g"}"; _dbc_b="${_dbc_b#/}"
-  _dbc_z=$(mktemp "${TMPDIR:-/tmp}/clagentic-index.XXXXXX") || { ds_target_msg "no temporary file"; return 1; }
-  # A newline inside a name becomes a space, then each zero byte a newline.
-  _dbc_ls=$(ds_git_env_scrub; git -C "${_dbc_g:-/}" -c core.fsmonitor=false ls-files -s -z -- \
-      ":(icase,literal)${_dbc_b:+$_dbc_b/}.clagentic" 2>/dev/null >"$_dbc_z" && tr '\n\0' ' \n' < "$_dbc_z") \
-    || { rm -f "$_dbc_z"; ds_target_msg "cannot read the git index of $1"; return 1; }
-  rm -f "$_dbc_z"
-  _dbc_t=$(printf '%s\n' "$_dbc_ls" | awk -F '\t' '
+  # A newline inside a name becomes a space, then each zero byte a newline. The
+  # substitution is a subshell, so its traps remove the file on a signal too.
+  _dbc_ls=$(
+    _dbc_z=$(mktemp "${TMPDIR:-/tmp}/clagentic-index.XXXXXX") || exit 1
+    trap 'rm -f "$_dbc_z"' EXIT
+    trap 'exit 1' HUP INT TERM
+    ds_git_env_scrub
+    ds_git_ls_files "${_dbc_g:-/}" -s -z -- ":(icase,literal)${_dbc_b:+$_dbc_b/}.clagentic" >"$_dbc_z" 2>/dev/null \
+      && LC_ALL=C tr '\n\0' ' \n' < "$_dbc_z"
+  ) || { ds_target_msg "cannot read the git index of $1"; return 1; }
+  _dbc_t=$(printf '%s\n' "$_dbc_ls" | LC_ALL=C awk -F '\t' '
     { p = tolower($NF) }
     p ~ /(^|\/)\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $NF }
     /^160000 / && p ~ /(^|\/)\.clagentic(\/lite)?$/ { print $NF }') || return 1
