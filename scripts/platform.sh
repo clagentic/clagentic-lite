@@ -2150,7 +2150,9 @@ ds_shared_target() {
   _dst_r=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
   if [ -n "$_dst_t" ] && [ ! -L "$_dst_t" ] && [ -f "$_dst_t" ]; then
     case "$_dst_t" in
-      "$_dst_g"/*|*/.git/*|"$_dst_r"/.claude/*|"$_dst_r"/.clagentic/*) : ;;
+      "$_dst_g"/*|*/.git/*|"$_dst_r"/.claude/settings.json|"$_dst_r"/.claude/commands/*|"$_dst_r"/.clagentic/*)
+        ds_target_msg "$2 is a link to a file that git or clagentic-lite writes; it is not written. Replace it with a real file, then run the command again"
+        return 1 ;;
       "$_dst_r"/*) printf '%s\n' "$_dst_t"; return 0 ;;
     esac
   fi
@@ -2366,7 +2368,7 @@ ds_databases_check() {
   for _dbc_s in journal wal shm; do
     for _dbc_f in "$1/.clagentic/lite/memory.db-$_dbc_s" "$1/.clagentic/lite/audit.db-$_dbc_s"; do
       [ -e "$_dbc_f" ] || [ -L "$_dbc_f" ] || continue
-      ds_target_msg "$_dbc_f is already there, so the database beside it is not opened; remove that file, then run the command again"
+      ds_target_msg "$_dbc_f is already there, so the database beside it is not opened; keep a copy of the database and of this file first, it may hold your last entries; then remove the file and run the command again"
       _dbc_bad=1
     done
   done

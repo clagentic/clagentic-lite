@@ -7649,6 +7649,7 @@ cmd_render_manifest() {
   _gate_check_args render-manifest "" "FILE" "$@" || return 2
   FILE="${1:-$(_gate_manifest_path)}"
   [ -f "$FILE" ] || { echo "no gate attestation manifest at $FILE -- absence is reported, never inferred as a clean run" 1>&2; return 1; }
+  _rm_out=$({
   if command -v jq >/dev/null 2>&1; then
     jq -r '
       "== clagentic-lite gate attestation manifest ==",
@@ -7662,6 +7663,9 @@ cmd_render_manifest() {
   else
     cat "$FILE"
   fi
+  }) || return $?
+  # Control characters are dropped, as the other printers do.
+  printf '%s\n' "$_rm_out" | LC_ALL=C tr -d '\001-\010\013-\037\177'
 }
 
 # _review_class_footer FILE -- prints one static hand-off line when at least

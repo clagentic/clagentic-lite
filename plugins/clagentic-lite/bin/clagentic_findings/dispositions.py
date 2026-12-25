@@ -14,7 +14,7 @@ import re
 
 from .dates import parse_date, today_date
 from .digest import sha256_hex, sha256_stream
-from .fileio import dumps, write_file_atomic
+from .fileio import dumps, resolves_inside, write_file_atomic
 from .gitstate import read_text_bounded, worktree_reader
 from .globs import compile_glob, glob_escape, glob_match_compiled, matches_every_probe
 from .paths import norm_path, norm_text, open_contained_regular, plain_relative_path
@@ -409,6 +409,8 @@ def migrate_dispositions(root, write):
         return 1, text, report
     if write:
         target = os.path.join(root, DISPOSITIONS_REL)
+        if not resolves_inside(root, target):
+            return 1, "", ["[dispositions/migrate] %s resolves outside the repository; not written" % DISPOSITIONS_REL]
         os.makedirs(os.path.dirname(target), exist_ok=True)
         write_file_atomic(target, text)
         report.append("[dispositions/migrate] wrote %s; review it, commit it, then delete the legacy files"

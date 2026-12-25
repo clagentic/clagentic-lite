@@ -363,6 +363,7 @@ _cli_maybe_load_repo_env() {
 # _cli_latch_repo_env — outside an enrolled project, sets ds_load_repo_env's
 # latch for the scripts recall, remember and gates hand over to.
 _cli_latch_repo_env() {
+  ds_git_env_scrub  # judge the same root the scripts settle on
   # ds_repo_root, because that is the root the settings are loaded from.
   _clr_root=$(ds_repo_root)
   [ -z "$_clr_root" ] || ! ds_enrolled "$_clr_root" || return 0
@@ -834,10 +835,7 @@ _render_claude_settings_body() {
 # is installed on a single-user workstation or a shared/multi-user host, so
 # a world-readable file holding a live credential is wrong by default,
 # matching the treatment $GLOBAL_CONFIG already gets (chmod 600,
-# _secret_tmp_create). Reuses _secret_tmp_create rather than a second
-# primitive — same genuinely-atomic `umask 077` subshell creation that
-# closes the create-then-chmod race window (_secret_tmp_create's own doc
-# comment explains why a bare `chmod 600` after the fact is not equivalent).
+# _secret_tmp_create). The writer starts from a mktemp file, itself 0600.
 # Applies unconditionally, even when no router is configured and the file
 # carries no secret today — the router can be configured later via
 # `update`/`enroll --force` without this file's mode ever having been
@@ -3554,6 +3552,7 @@ cmd_enroll() {
 
   # Default to $PWD if no paths given.
   [ -z "$_paths" ] && _paths="$PWD"
+  [ "$(printf '%s' "$_paths" | wc -l)" -eq 0 ] || die "enroll: a path with a newline is not enrolled"
 
   # Each path enrolls in its own subshell so no _enroll_one global survives
   # into the next path.
@@ -5616,10 +5615,11 @@ cmd_update() {
         # Nothing is moved unless every target of the move can be written.
         _project_targets_check "$_mpath" "$(_instr_kind_of "$_mpath")" migrate \
           || { _upd_failed=1; continue; }
-        ds_mkdir_own "$_mpath" "$_new_dot" || continue
+        ds_mkdir_own "$_mpath" "$_new_dot" || { _upd_failed=1; continue; }
         for _ef in $_EPHEMERAL_FILES; do
-          [ -f "$_old_dot/$_ef" ] && ds_mv_own "$_mpath" "$_old_dot/$_ef" "$_new_dot/$_ef" && \
-            say "migrated: $_mpath/.clagentic/$_ef -> .clagentic/lite/$_ef"
+          [ -f "$_old_dot/$_ef" ] || continue
+          ds_mv_own "$_mpath" "$_old_dot/$_ef" "$_new_dot/$_ef" || { _upd_failed=1; continue; }
+          say "migrated: $_mpath/.clagentic/$_ef -> .clagentic/lite/$_ef"
         done
         # Replace the old per-file .gitignore patterns with the single
         # .clagentic/lite/ blanket. Only the exact legacy lines are removed;
