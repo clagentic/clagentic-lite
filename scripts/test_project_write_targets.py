@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 from scripts.test_support import clone_this_tool_home_with_overlay
@@ -60,7 +61,7 @@ def _snapshot(root, skip=()):
 class _Project:
     """One scratch area: home/, outside/ and a cloned project."""
 
-    def __init__(self, case, links=()):
+    def __init__(self, case, links=(), files=()):
         self.case = case
         self.root = tempfile.mkdtemp(prefix="row-", dir=case.scratch)
         self.home = os.path.join(self.root, "home")
@@ -84,7 +85,9 @@ class _Project:
         _write(os.path.join(upstream, "a"), "x\n")
         for name, target in links:
             self.link(os.path.join(upstream, name), target)
-        _git(self.env, upstream, "add", "-f", "a", *[name for name, _ in links])
+        for name, text in files:
+            _write(os.path.join(upstream, name), text)
+        _git(self.env, upstream, "add", "-f", "a", *[name for name, _ in [*links, *files]])
         _git(self.env, upstream, "commit", "-qm", "init")
         _git(self.env, self.root, "clone", "-q", upstream, self.repo)
 
@@ -318,6 +321,13 @@ def _linked_old_state(p):
 ROUTERS = [{}, {"CLAGENTIC_ROUTER_URL": "http://127.0.0.1:1", "CLAGENTIC_ROUTER_TOKEN": "x"}]
 
 
+# A database, or a side file of one, that comes with the repository.
+TRACKED_STATE = [".clagentic/lite/memory.db", ".clagentic/lite/audit.db",
+                 ".clagentic/lite/memory.db-journal", ".Clagentic/Lite/Audit.DB-wal"]
+SIDE_FILES = ["memory.db-journal", "memory.db-wal", "memory.db-shm",
+              "audit.db-journal", "audit.db-wal", "audit.db-shm"]
+
+
 GIT_FOLDER = [_hooks_link, _info_link, _hook_file_link, _gitfile_other, _gitlink_other,
               _gitfile_worktree, _gitfile_submodule, _commondir, _commondir_inside]
 
@@ -452,28 +462,38 @@ class TestProjectWriteTargets(unittest.TestCase):
         p.init(second)
         rc, out = p.run("enroll", second)
         self.assertEqual(rc, 0, out)
-        p.relink(".clagentic", "../outside/dir")
+        os.rename(os.path.join(p.repo, ".clagentic"), os.path.join(p.outside, "st"))
+        p.relink(".clagentic", "../outside/st")
         hooks = os.path.join(self.tool, "share", "hook-shims")
-        payload = '{"session_id":"s","tool_name":"Bash","output":"x"}'
+        transcript = os.path.join(p.root, "transcript")
+        _write(transcript, "")
+        payload = ('{"session_id":"s","tool_name":"Bash","output":"x",'
+                   '"transcript_path":"%s","tool_input":{"command":"rm -rf /"}}' % transcript)
+        env = dict(p.env, CLAGENTIC_SUMMARIZE_DEBOUNCE_SEC="0")
         before = p.outside_state()
-        # (name, command, must fail)
+        # (name, command, exit code: None for any failure)
         rows = [
             ("gates", ["sh", os.path.join(self.tool, "scripts", "gates.sh"),
-                       "log-run", "row", "pass", "x"], True),
+                       "log-run", "row", "pass", "x"], None),
             ("memory", ["sh", os.path.join(self.tool, "scripts", "memory.sh"),
-                        "log-turn", "note"], True),
-            ("stop hook", ["sh", os.path.join(hooks, "stop-summarize.sh.template")], False),
-            ("tool hook", ["sh", os.path.join(hooks, "post-tool-nudge.sh.template")], False),
+                        "log-turn", "note"], None),
+            ("stop hook", ["sh", os.path.join(hooks, "stop-summarize.sh.template")], 0),
+            ("tool hook", ["sh", os.path.join(hooks, "post-tool-nudge.sh.template")], 0),
+            ("guard hook", ["sh", os.path.join(hooks, "pre-bash-guard.sh.template")], 2),
         ]
-        for name, command, fails in rows:
+        for name, command, code in rows:
             with self.subTest(name):
-                proc = subprocess.run(command, cwd=p.repo, env=p.env, input=payload,
+                proc = subprocess.run(command, cwd=p.repo, env=env, input=payload,
                                       capture_output=True, text=True, timeout=60)
                 out = proc.stdout + proc.stderr
+                if name == "stop hook":
+                    time.sleep(1)  # it writes after it has returned
                 self.assertEqual(p.outside_state(), before, out)
-                self.assertEqual(proc.returncode != 0, fails, out)
-                if fails:
+                if code is None:
+                    self.assertNotEqual(proc.returncode, 0, out)
                     self.assertIn("enroll --force", out)
+                else:
+                    self.assertEqual(proc.returncode, code, out)
         for argv in (["update", "--restamp"], ["doctor"]):
             with self.subTest(argv[0]):
                 rc, out = p.run(*argv)
@@ -544,6 +564,8 @@ class TestProjectWriteTargets(unittest.TestCase):
                 rc, out = p.run("update")
                 self.assertEqual(rc != 0, fails, out)
                 self.assertEqual(p.outside_state(), before, out)
+                if prepare is _linked_ignore:
+                    self.assertEqual(p.read(".clagentic/report.html"), b"old\n", out)
                 if not fails:
                     self.assertEqual(p.read(".clagentic/lite/report.html"), b"old\n")
                     ignore = p.read(".gitignore").decode()
@@ -610,6 +632,162 @@ class TestProjectWriteTargets(unittest.TestCase):
                     rc, out = p.run("update", **router)
                     self.assertEqual(rc, 0, out)
                     self.assertEqual(state(), fresh, out)
+
+    def assert_not_opened(self, p, named, flags):
+        inside = _snapshot(p.repo, skip=(os.path.join(p.repo, ".git"),))
+        rc, out = p.run("enroll", *flags, p.repo)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn(named.lower(), out.lower())
+        self.assertEqual(_snapshot(p.repo, skip=(os.path.join(p.repo, ".git"),)), inside, out)
+        self.assertNotIn(p.repo, p.registry())
+
+    def test_first_enroll_does_not_open_beside_a_side_file(self):
+        for name in SIDE_FILES:
+            with self.subTest(name):
+                p = _Project(self)
+                _write(os.path.join(p.repo, ".clagentic", "lite", name), "left\n")
+                self.assert_not_opened(p, name, ["--force"])
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        _write(os.path.join(p.repo, ".clagentic", "lite", "memory.db-shm"), "")
+        rc, out = p.run("enroll", "--force", p.repo)
+        self.assertEqual(rc, 0, out)
+
+    def test_first_enroll_does_not_open_a_tracked_database(self):
+        for name in TRACKED_STATE:
+            with self.subTest(name):
+                p = _Project(self, files=[(name, "data\n")])
+                for flags in ([], ["--force"]):
+                    self.assert_not_opened(p, name, flags)
+        for place in (".clagentic", ".clagentic/lite"):
+            with self.subTest(submodule=place):
+                p = _Project(self)
+                source = os.path.join(p.root, "state")
+                p.init(source)
+                _write(os.path.join(source, "lite/memory.db" if place == ".clagentic"
+                                    else "memory.db"), "data\n")
+                _git(p.env, source, "add", "-f", ".")
+                _git(p.env, source, "commit", "-qm", "state")
+                _git(p.env, p.repo, "-c", "protocol.file.allow=always", "submodule",
+                     "--quiet", "add", source, place)
+                self.assert_not_opened(p, place, ["--force"])
+
+    def test_registered_project_with_tracked_databases_goes_on(self):
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        _git(p.env, p.repo, "add", "-f", ".clagentic/lite/memory.db", ".clagentic/lite/audit.db")
+        for argv in (["update", "--restamp"], ["enroll", "--force", p.repo]):
+            with self.subTest(argv[0]):
+                rc, out = p.run(*argv)
+                self.assertEqual(rc, 0, out)
+        self.assertIn("migration needed", out)
+
+    def test_names_that_look_like_options_and_shared_files_into_own_folders(self):
+        p = _Project(self, [("CLAUDE.md", "-tout"), ("out", "../outside/dir")])
+        _write(os.path.join(p.repo, "-tout"), "# x\n<!-- %s -->\n" % MARK)
+        before = p.outside_state()
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(p.outside_state(), before, out)
+        self.assertEqual(rc, 0, out)
+        for folder in (".claude", ".clagentic"):
+            with self.subTest(folder):
+                name = folder + "/settings.json"
+                p = _Project(self, [("CLAUDE.md", name)],
+                             [(name, '{"$comment": "%s"}\n' % MARK)])
+                self.assert_refused(p, ["enroll", p.repo], "CLAUDE.md", {})
+
+    def test_a_broken_git_folder_inside_another_repository(self):
+        p = _Project(self)
+        outer = os.path.join(p.root, "o")
+        inner = os.path.join(outer, "p")
+        p.init(outer)
+        p.init(inner)
+        rc, out = p.run("enroll", inner)
+        self.assertEqual(rc, 0, out)
+        os.remove(os.path.join(inner, ".git", "HEAD"))
+        hook = os.path.join(outer, ".git", "hooks", "pre-commit")
+        _write(hook, "#!/bin/sh\n# mine\n")
+        for argv in (["update", "--restamp"], ["unenroll", inner]):
+            with self.subTest(argv[0]):
+                rc, out = p.run(*argv)
+                with open(hook) as f:
+                    self.assertIn("mine", f.read(), out)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("not a valid git folder", out)
+                self.assertNotIn("core.worktree", out)
+
+    def test_submodule_with_a_sparse_checkout(self):
+        p = _Project(self)
+        sup = os.path.join(p.root, "sup")
+        p.init(sup)
+        _git(p.env, sup, "-c", "protocol.file.allow=always", "submodule", "--quiet",
+             "add", p.repo, "sub")
+        sub = os.path.join(sup, "sub")
+        try:
+            _git(p.env, sub, "sparse-checkout", "set", "none")
+        except subprocess.CalledProcessError:
+            self.skipTest("this git has no sparse-checkout")
+        rc, out = p.run("enroll", sub)
+        self.assertEqual(rc, 0, out)
+
+    def test_home_folder_that_holds_the_tool(self):
+        p = _Project(self)
+        tool = os.path.join(p.home, ".clagentic", "lite")
+        _git(p.env, p.root, "init", "-q", "-b", "main", p.home)
+        _git(p.env, p.root, "clone", "-q", self.tool, tool)
+        env = dict(p.env, CLAGENTIC_LITE_HOME=tool)
+        cli = os.path.join(tool, "bin", "clagentic-lite")
+        for argv, fails in ((["enroll", p.home], False), (["remember", "a note"], False),
+                            (["unenroll", "--purge", p.home], True)):
+            with self.subTest(argv[0]):
+                proc = subprocess.run([cli] + argv, cwd=p.home, env=env, capture_output=True,
+                                      text=True, timeout=120, stdin=subprocess.DEVNULL)
+                self.assertEqual(proc.returncode != 0, fails, proc.stdout + proc.stderr)
+                self.assertTrue(os.path.exists(cli), proc.stdout + proc.stderr)
+
+    def test_findings_state_is_not_written_through_a_link(self):
+        findings = os.path.join(self.tool, "plugins", "clagentic-lite", "bin", "findings.py")
+        for name, target in ((".clagentic/lite", "../../outside/dir/lite"),
+                             (".clagentic/lite/findings-state.json.lock",
+                              "../../../outside/new")):
+            with self.subTest(name):
+                p = _Project(self)
+                p.link(os.path.join(p.repo, name), target)
+                before = p.outside_state()
+                proc = subprocess.run(
+                    ["python3", findings, "evaluate", "--gate", "review", "--root", p.repo],
+                    cwd=p.repo, env=dict(p.env, PYTHONDONTWRITEBYTECODE="1"),
+                    input='{"findings": []}', capture_output=True, text=True, timeout=60)
+                out = proc.stdout + proc.stderr
+                self.assertEqual(p.outside_state(), before, out)
+                self.assertIn("not written", out)
+
+    def test_update_creates_a_missing_hooks_folder(self):
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        shutil.rmtree(os.path.join(p.repo, ".git", "hooks"))
+        rc, out = p.run("update")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isfile(os.path.join(p.repo, ".git", "hooks", "pre-commit")), out)
+
+    def test_what_a_refusal_prints(self):
+        p = _Project(self)
+        repo = os.path.join(p.root, "o'p")
+        p.init(repo)
+        p.link(os.path.join(repo, ".clagentic", "lite", "a\x1b[31mb"), "../../../outside/file")
+        rc, out = p.run("enroll", repo)
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("o'\\''p'", out)
+        moved = os.path.join(p.root, "moved")
+        _git(p.env, p.repo, "worktree", "add", "-q", os.path.join(p.root, "wt"), "-b", "s")
+        os.rename(os.path.join(p.root, "wt"), moved)
+        rc, out = p.run("enroll", moved)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("worktree repair", out)
 
     def test_shared_file_link_inside_the_project_stays_a_link(self):
         p = _Project(self, [("CLAUDE.md", "AGENTS.md")])
