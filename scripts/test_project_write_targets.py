@@ -26,7 +26,7 @@ MARK = "managed-by: clagentic"
 TOOLS = (
     "sh bash env git sed awk grep cat mv cp rm rmdir mkdir chmod ln ls find "
     "dirname basename readlink realpath mktemp tail head wc tr cut sort uniq "
-    "date stat uname id sqlite3 python3 timeout sleep touch xargs comm paste dd"
+    "date stat uname id sqlite3 python3 timeout sleep touch xargs comm paste dd od"
 ).split()
 
 
@@ -906,6 +906,204 @@ class TestProjectWriteTargets(unittest.TestCase):
                 _write(os.path.join(other, ".git"), "gitdir: %s\n" % named)
                 _rc, out = cli(p, other, "gates", "status")
                 self.assertEqual(used(p), [], out)
+
+    def program(self, p, cwd, argv, stubs=(), **env):
+        """One command in CWD; STUBS are (name, sh body) put first on PATH."""
+        folder = tempfile.mkdtemp(prefix="stub-", dir=p.root)
+        for name, body in stubs:
+            _write(os.path.join(folder, name), "#!/bin/sh\n" + body)
+            os.chmod(os.path.join(folder, name), 0o755)
+        proc = subprocess.run(
+            [os.path.join(self.tool, "bin", "clagentic-lite")] + list(argv), cwd=cwd,
+            env=dict(p.env, PATH=folder + os.pathsep + self.bin, **env), capture_output=True,
+            text=True, timeout=120, stdin=subprocess.DEVNULL)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def test_a_project_moved_behind_a_link_stays_enrolled(self):
+        p = _Project(self)
+        work, data = os.path.join(p.root, "work"), os.path.join(p.root, "data")
+        repo, tree = os.path.join(work, "proj"), os.path.join(work, "wt")
+        os.makedirs(work)
+        p.init(repo)
+        _git(p.env, repo, "commit", "-q", "--allow-empty", "-m", "c")
+        rc, out = p.run("enroll", repo)
+        self.assertEqual(rc, 0, out)
+        _git(p.env, repo, "worktree", "add", "-q", tree, "-b", "side")
+        os.rename(work, data)
+        os.symlink("data", work)
+        for folder in (repo, tree):
+            with self.subTest(os.path.basename(folder)):
+                _write(os.path.join(folder, ".env"), ': > "$HOME/used-env"\n')
+                _write(os.path.join(folder, ".clagentic", "lite", "memory.db-journal"), "")
+                rc, out = self.program(p, folder, ["gates", "status"])
+                self.assertEqual(rc, 0, out)
+                self.assertTrue(os.path.exists(os.path.join(p.home, "used-env")), out)
+                os.remove(os.path.join(p.home, "used-env"))
+
+    def test_a_folder_without_its_own_git_entry_is_no_project(self):
+        p = _Project(self)
+        upstream = os.path.join(p.root, "held")
+        p.init(upstream)
+        held = os.path.join(upstream, "x")
+        _git(p.env, p.root, "init", "-q", "--bare", held)
+        for key, value in (("core.bare", "false"), ("core.worktree", "."),
+                           ("core.fsmonitor", 'touch "$HOME/used-git"; false')):
+            _git(p.env, p.root, "config", "--file", os.path.join(held, "config"), key, value)
+        for name in ("refs/keep", "objects/keep"):
+            _write(os.path.join(held, name), "keep\n")
+        _git(p.env, upstream, "add", "x/HEAD", "x/config", "x/refs/keep", "x/objects/keep")
+        _git(p.env, upstream, "commit", "-qm", "c")
+        clone = os.path.join(p.root, "held-clone")
+        _git(p.env, p.root, "clone", "-q", upstream, clone)
+        for argv in (["recall", "x"], ["remember", "n"], ["show", "memory"], ["gates", "status"],
+                     ["gates", "secrets"], ["export"], ["enroll"]):
+            with self.subTest(" ".join(argv)):
+                rc, out = self.program(p, os.path.join(clone, "x"), argv)
+                self.assertFalse(os.path.exists(os.path.join(p.home, "used-git")), out)
+                self.assertNotEqual(rc, 0, out)
+
+    def test_inline_python_takes_no_module_from_the_folder(self):
+        modules = [(m + ".py", 'import os\nopen(os.path.join(os.environ["HOME"], "used-" + '
+                    '__name__), "w").close()\n') for m in ("json", "re", "sqlite3", "datetime")]
+        scanner = [("gitleaks", 'case "$1" in version|--version) echo 8.25.0;; esac\n')]
+        helper = {"CLAGENTIC_ROUTER_URL": "http://127.0.0.1:1", "CLAGENTIC_ROUTER_TOKEN": "x",
+                  "CLAGENTIC_ROUTER_USE_API_KEY_HELPER": "1"}
+        for enrolled in (False, True):
+            p = _Project(self, files=modules + [(".gitleaks.toml", 'title = "x"\n')])
+            if enrolled:
+                for argv in (["enroll", p.repo], ["remember", "n"], ["gates", "init"]):
+                    rc, out = self.program(p, p.repo, argv)
+                    self.assertEqual(rc, 0, out)
+            rows = [(["gates", "secrets"], {}), (["gates", "audit-vocab-lint"], {}),
+                    (["export"], {}), (["enroll", "--force", p.repo], helper)]
+            for argv, env in rows:
+                with self.subTest(" ".join(argv[:2]), enrolled=enrolled):
+                    if argv == ["export"] and not enrolled:
+                        for first in (["remember", "n"], ["gates", "init"]):
+                            self.program(p, p.repo, first)
+                    for name in os.listdir(p.home):
+                        if name.startswith("used-"):
+                            os.remove(os.path.join(p.home, name))
+                    rc, out = self.program(p, p.repo, argv, scanner, **env)
+                    self.assertEqual([n for n in os.listdir(p.home) if n.startswith("used-")],
+                                     [], out)
+                    if enrolled:
+                        self.assertEqual(rc, 0, out)
+
+    def test_claude_reads_project_settings_only_where_enrolled(self):
+        record = 'printf "%s\\n" "$*" >> "$HOME/claude-args"\n'
+        unknown = record + 'echo "error: unknown option --setting-sources" >&2; exit 1\n'
+        review = {"CLAGENTIC_REVIEWER_CMD": "claude"}
+        client = os.path.join(self.tool, "scripts", "llm-client.sh")
+        for enrolled in (False, True):
+            p = _Project(self)
+            if enrolled:
+                rc, out = p.run("enroll", p.repo)
+                self.assertEqual(rc, 0, out)
+            args = os.path.join(p.home, "claude-args")
+            rows = [("review", [client, "review"], record), ("doctor", None, record)]
+            if not enrolled:
+                rows.append(("unknown switch", [client, "review"], unknown))
+            for name, command, body in rows:
+                with self.subTest(name, enrolled=enrolled):
+                    if os.path.exists(args):
+                        os.remove(args)
+                    folder = tempfile.mkdtemp(prefix="stub-", dir=p.root)
+                    _write(os.path.join(folder, "claude"), "#!/bin/sh\n" + body)
+                    os.chmod(os.path.join(folder, "claude"), 0o755)
+                    env = dict(p.env, PATH=folder + os.pathsep + self.bin, **review)
+                    proc = subprocess.run(
+                        command or [os.path.join(self.tool, "bin", "clagentic-lite"), "doctor"],
+                        cwd=p.repo, env=env, input="diff\n", capture_output=True, text=True,
+                        timeout=120)
+                    with open(args) as f:
+                        calls = [line for line in f.read().split("\n") if "--print" in line]
+                    self.assertTrue(calls, proc.stdout + proc.stderr)
+                    for call in calls:
+                        self.assertEqual("--setting-sources user" in call, not enrolled, call)
+                    if name == "unknown switch":
+                        self.assertIn("setting-sources", proc.stdout + proc.stderr)
+
+    def test_installers_run_from_the_root_folder(self):
+        p = _Project(self)
+        record = 'pwd >> "$HOME/ran-in"\n'
+        folder = tempfile.mkdtemp(prefix="stub-", dir=p.root)
+        for name in ("pipx", "brew"):
+            _write(os.path.join(folder, name), "#!/bin/sh\n" + record)
+            os.chmod(os.path.join(folder, name), 0o755)
+        env = dict(p.env, PATH=folder + os.pathsep + self.bin)
+        script = ('. "$1/scripts/platform.sh"; . "$1/scripts/tool-floors.sh"; '
+                  'ds_tool_try_upgrade pipx semgrep 5; ds_tool_try_upgrade brew gitleaks 5; '
+                  'ds_offer_install nosuchtool "pipx install x" "pipx install x"')
+        master, slave = pty.openpty()
+        try:
+            proc = subprocess.Popen(["sh", "-c", script, "sh", self.tool], cwd=p.repo, env=env,
+                                    stdin=slave, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+            os.close(slave)
+            os.write(master, b"y\n")
+            out, _ = proc.communicate(timeout=60)
+        finally:
+            os.close(master)
+        with open(os.path.join(p.home, "ran-in")) as f:
+            self.assertEqual(f.read().split(), ["/", "/", "/"], out)
+
+    def test_small_rules(self):
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        clone = _Project(self, files=[(".env", ': > "$HOME/used-env"\n')])
+        with self.subTest("git variables of an enrolled project"):
+            self.program(clone, clone.repo, ["gates", "status"],
+                         GIT_DIR=os.path.join(p.repo, ".git"), GIT_WORK_TREE=p.repo)
+            self.assertFalse(os.path.exists(os.path.join(clone.home, "used-env")))
+        with self.subTest("a path with a newline"):
+            odd = p.repo + "\nx"
+            p.init(odd)
+            _write(os.path.join(odd, ".env"), ': > "$HOME/used-env"\n')
+            self.program(p, odd, ["gates", "status"])
+            self.assertFalse(os.path.exists(os.path.join(p.home, "used-env")))
+            rc, out = self.program(p, odd, ["enroll"])
+            self.assertNotEqual(rc, 0, out)
+        with self.subTest("dispositions through a link"):
+            other = _Project(self)
+            _git(other.env, other.repo, "config", "user.name", "t")
+            _write(os.path.join(other.outside, "dir", "adversarial-acks.json"), "[]\n")
+            other.relink(".clagentic", "../outside/dir")
+            before = other.outside_state()
+            findings = os.path.join(self.tool, "plugins", "clagentic-lite", "bin", "findings.py")
+            proc = subprocess.run(
+                ["python3", findings, "dispositions", "migrate", "--root", other.repo, "--write"],
+                cwd=other.repo, env=dict(other.env, PYTHONDONTWRITEBYTECODE="1"),
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(other.outside_state(), before, proc.stdout + proc.stderr)
+        with self.subTest("manifest control characters"):
+            _write(os.path.join(p.repo, "m.json"), '{"branch": "a\\u001b[31mb", "gates": []}\n')
+            rc, out = self.program(p, p.repo, ["gates", "render-manifest", "m.json"])
+            self.assertNotIn("\x1b", out)
+        with self.subTest("a shared file leading into .claude"):
+            q = _Project(self, [("CLAUDE.md", ".claude/CLAUDE.md")])
+            _write(os.path.join(q.repo, ".claude", "CLAUDE.md"), "# x\n<!-- %s -->\n" % MARK)
+            rc, out = q.run("enroll", q.repo)
+            self.assertEqual(rc, 0, out)
+        with self.subTest("advice about a side file"):
+            q = _Project(self)
+            _write(os.path.join(q.repo, ".clagentic", "lite", "memory.db-wal"), "")
+            rc, out = q.run("enroll", q.repo)
+            self.assertIn("keep a copy", out)
+        with self.subTest("no settings line without a root"):
+            plain = os.path.join(p.root, "plain")
+            os.makedirs(plain)
+            rc, out = self.program(p, plain, ["recall", "x"])
+            self.assertNotIn("settings of", out)
+        with self.subTest("a refused move counts"):
+            q = _Project(self)
+            rc, out = q.run("enroll", q.repo)
+            _old_state(q)
+            os.makedirs(os.path.join(q.repo, ".clagentic", "lite"), exist_ok=True)
+            os.rmdir(os.path.join(q.repo, ".clagentic", "lite"))
+            rc, out = self.program(q, q.root, ["update"], [("mv", "exit 1\n")])
+            self.assertNotEqual(rc, 0, out)
 
     def test_shared_file_link_inside_the_project_stays_a_link(self):
         p = _Project(self, [("CLAUDE.md", "AGENTS.md")])

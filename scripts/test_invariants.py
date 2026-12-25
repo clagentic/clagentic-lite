@@ -1597,6 +1597,20 @@ class TestProjectWritesGoThroughThePrimitive(unittest.TestCase):
         good = ['ds_mkdir_own "$_canon" "$_dot"', 'printf x | ds_write_own "$_canon" "$_gi"']
         self.assertEqual(_find_direct_project_writes(good), [])
 
+    def test_inline_python_is_isolated(self):
+        bare = re.compile(r"(?m)^[^#\n]*\bpython3[\"']? +(?:-c|-(?=\s|$))")
+        names = ["bin/clagentic-lite"] + ["scripts/" + n for n in
+                                          ("gates.sh", "llm-client.sh", "platform.sh")]
+        hooks = os.path.join(TOOL_HOME, "share", "hook-shims")
+        names += ["share/hook-shims/" + n for n in os.listdir(hooks) if n.endswith(".sh.template")]
+        for rel in names:
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                self.assertEqual(bare.findall(f.read()), [])
+        for bad in ('x=$(python3 -c "import json")', 'python3 - "$f" <<EOF', "a | python3 -c '"):
+            self.assertEqual(len(bare.findall(bad)), 1, bad)
+        for good in ("python3 -I -c x", 'python3 -I - "$f"', "# python3 -c x", "python3 -m pip"):
+            self.assertEqual(bare.findall(good), [], good)
+
     def test_every_database_opener_asks_first(self):
         opens = re.compile(r"(?m)^[^#\n]*(?:sqlite3 (?:-[a-z]+ (?:'[^']*' )?)*\"\$|ds_sqlite3 |sqlite3\.connect)")
         found = []
