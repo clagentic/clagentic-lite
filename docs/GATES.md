@@ -932,7 +932,7 @@ Publish failure never blocks ship — the same fallback contract as `_publish_re
 `gates.sh ship` propagates these codes at the ship level when the review gate fires:
 
 - Ship exits `2` when the review gate returns `INFRA_DEGRADED`.
-- Ship exits `1` for all other blocking gate failures (secrets, deps, sast, review-blocked, merge-gate).
+- Ship exits `1` for all other blocking gate failures (bleed, secrets, deps, sast, review-blocked, merge-gate), and before any gate for a `CLAGENTIC_GATES` list (comma-separated) with an unknown name or no gate. Unset, or the old default list without `bleed`, runs all gates; the last line names any gates left out.
 
 **Audit trail:** the `gate_runs` table records the failure class in the `details` column:
 
@@ -1575,7 +1575,7 @@ Every `gates.sh` subcommand rejects an argument it does not accept: an unknown o
 |---|---|
 | **Fires** | `scripts/gates.sh bleed`; part of `gates ship`'s blocking sequence |
 | **Tool** | `grep -qIf` for each file of a change-scoped file set, using a repo- or user-supplied pattern file |
-| **Blocks?** | Yes, on any pattern match, and whenever a listed file was not read: git cannot list the files, a file name holds a line break, a file in the staged or branch list is missing or unreadable, `grep` fails, or the pattern file is unreadable. A project folder that is not a git repository of its own, also one inside another repository, blocks too. Opt-in: skips non-blocking when no pattern file is configured. |
+| **Blocks?** | Yes, on any pattern match, and whenever a listed file was not read: git cannot list the files, a file name holds a line break, a file in the staged or branch list is missing or unreadable, `grep` fails, or the pattern file is unreadable. A project folder that is not a git repository of its own blocks too. One inside another repository blocks only when `CLAGENTIC_PROJECT_ROOT` names it; a gate that is only started inside such a folder checks the repository around it. Opt-in: skips non-blocking when no pattern file is configured. |
 | **Pattern file** | `.clagentic/bleed-patterns` (repo-level, checked first) or `~/.config/clagentic/lite/bleed-patterns` (global; migrated off the shared brand root `~/.config/clagentic/bleed-patterns` by the same migrate-and-warn mechanism as the osv-ignore and semgrep-exclude ladders, lr-73fa40). BRE, one pattern per line; `#` comments and blank lines ignored. |
 | **Exclusions** | `.clagentic-bleed-ignore` (repo root, one path-substring per line, matched against the real file name; a line in git's quoted form such as `"caf\303\251.txt"` does not match); `.git/` and `.clagentic/` are always excluded. |
 | **Full-scan escape hatch** | `scripts/gates.sh bleed --full-scan`, or automatic whenever a change-scoped resolution can't be established (see below). |

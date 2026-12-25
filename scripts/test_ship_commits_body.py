@@ -310,7 +310,7 @@ class _Env:
         env = os.environ.copy()
         env.update({
             "CLAGENTIC_PROJECT_ROOT": self.repo,
-            "CLAGENTIC_GATES": "none",
+            "CLAGENTIC_GATES": "bleed",  # no pattern file: nothing to scan
             "CLAGENTIC_REPO_HOST": "github",
             "FAKE_GH_STATE": self.state_path,
             "FAKE_GH_GUARD_DIR": os.path.dirname(os.path.abspath(__file__)),

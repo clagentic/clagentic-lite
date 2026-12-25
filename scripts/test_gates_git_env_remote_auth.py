@@ -434,9 +434,9 @@ class TestShipPush(_ScratchBase):
         env = dict(self.env)
         env.update({
             "CLAGENTIC_PROJECT_ROOT": self.work,
-            # No gate is named, so every gate is skipped and logged: the
-            # sequence reaches the push without needing any scanner.
-            "CLAGENTIC_GATES": "none",
+            # bleed alone, with no pattern file: the sequence reaches the
+            # push without needing any scanner.
+            "CLAGENTIC_GATES": "bleed",
             "CLAGENTIC_REPO_HOST": "none",
         })
         if extra_env:

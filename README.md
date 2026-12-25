@@ -482,7 +482,7 @@ Details in `docs/GATES.md`.
 ```sh
 clagentic-lite gates review        # cross-CLI review of the staged diff, or the branch diff (single Reviewer pass)
 clagentic-lite gates adversarial   # attacker-perspective markdown pass
-clagentic-lite gates ship          # run all gates; if green, push and open PR
+clagentic-lite gates ship          # run all gates (CLAGENTIC_GATES lists fewer); if green, push and open PR
 /recall <keywords>                 # grep session memory (inside Claude Code)
 
 /eng-consult             # multi-voice consulting panel (Principal + PM + specialists)
