@@ -663,6 +663,8 @@ ds_audit_log() {
   [ -n "$RR" ] || return 0
   DB="$RR/.clagentic/lite/audit.db"
   [ -f "$DB" ] || return 0
+  # Silent: the callers are guards, which go on blocking.
+  [ -z "$(ds_state_folder_link "$RR")" ] || return 0
   G_ESC=$(ds_sql_escape "$GATE")
   O_ESC=$(ds_sql_escape "$OUTCOME")
   D_ESC=$(ds_sql_escape "$DETAILS")
@@ -2086,9 +2088,13 @@ _bounded_failure_reason() {
 # Every write, mode change and delete in a project goes through these. Own
 # places (.gitignore, .claude, .clagentic, hooks) may not be a link at any
 # step. CLAUDE.md and AGENTS.md may be a link to a file inside the work tree.
-# BASE and ROOT arguments are resolved (pwd -P) folders.
+# A link in a folder above BASE or ROOT is followed; none below is.
 
-ds_target_msg() { printf '[clagentic-lite] WARN: %s\n' "$*" 1>&2; }
+# Control characters are dropped: a message can carry a name found on disk.
+ds_target_msg() { printf '[clagentic-lite] WARN: %s\n' "$(printf '%s' "$*" | LC_ALL=C tr -d '[:cntrl:]')" 1>&2; }
+
+# ds_sh_quote TEXT — TEXT as one word of a command that is printed to be run.
+ds_sh_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 # ds_own_path BASE PATH — PATH lies below BASE and no step of it is a link.
 ds_own_path() {
@@ -2118,8 +2124,8 @@ ds_own_path() {
 # folder resolved and its last name kept.
 ds_parent_resolved() {
   case "$2" in /*) _dpr_p="$2" ;; *) _dpr_p="$1/$2" ;; esac
-  _dpr_d=$(cd -P "$(dirname "$_dpr_p")" 2>/dev/null && pwd -P) || return 1
-  printf '%s/%s\n' "${_dpr_d%/}" "$(basename "$_dpr_p")"
+  _dpr_d=$(cd -P "${_dpr_p%/*}/" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "${_dpr_d%/}" "${_dpr_p##*/}"
 }
 
 # ds_shared_target ROOT FILE — prints the file a write of CLAUDE.md or
@@ -2133,7 +2139,11 @@ ds_shared_target() {
   fi
   _dst_t="$2"; _dst_n=0
   while [ -L "$_dst_t" ] && [ "$_dst_n" -lt 40 ]; do
-    _dst_t=$(ds_parent_resolved "$(dirname "$_dst_t")" "$(readlink "$_dst_t")") || break
+    _dst_l=$(readlink "$_dst_t"; echo x); _dst_l="${_dst_l%??}"
+    # A name with a newline cannot be handed on unchanged.
+    case "$_dst_l" in *'
+'*) _dst_t=""; break ;; esac
+    _dst_t=$(ds_parent_resolved "${_dst_t%/*}" "$_dst_l") || break
     _dst_n=$((_dst_n + 1))
   done
   _dst_g=$(git -C "$1" rev-parse --git-dir 2>/dev/null) || _dst_g=".git"
@@ -2142,7 +2152,7 @@ ds_shared_target() {
   _dst_r=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
   if [ -n "$_dst_t" ] && [ ! -L "$_dst_t" ] && [ -f "$_dst_t" ]; then
     case "$_dst_t" in
-      "$_dst_g"/*|*/.git/*) : ;;
+      "$_dst_g"/*|*/.git/*|"$_dst_r"/.claude/*|"$_dst_r"/.clagentic/*) : ;;
       "$_dst_r"/*) printf '%s\n' "$_dst_t"; return 0 ;;
     esac
   fi
@@ -2153,7 +2163,8 @@ ds_shared_target() {
 # ds_write_file TARGET [MODE] — replaces an already checked TARGET with stdin.
 # The old mode is kept; a new file gets the umask default unless MODE is given.
 ds_write_file() (
-  _dwf_d=$(dirname "$1"); _dwf_n=$(basename "$1")
+  # ./ keeps a name with a leading dash from being read as an option.
+  _dwf_d="${1%/*}"; _dwf_d="${_dwf_d:-/}"; _dwf_n="./${1##*/}"
   if ! { cd -P "$_dwf_d" 2>/dev/null && [ "$(pwd -P)" = "$_dwf_d" ]; }; then
     ds_target_msg "$_dwf_d is missing or is not the folder that was checked; $1 is not written"
     exit 1
@@ -2268,27 +2279,39 @@ ds_mv_own() {
 # folder git reports is this work tree's own.
 ds_git_dirs() {
   _dgd_w=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
-  _dgd_g=$(git -C "$_dgd_w" rev-parse --git-dir 2>/dev/null) || { ds_target_msg "$1 is not a git repository"; return 1; }
-  _dgd_c=$(git -C "$_dgd_w" rev-parse --git-common-dir 2>/dev/null) || return 1
+  _dgd_real=0
+  [ ! -L "$_dgd_w/.git" ] && [ -d "$_dgd_w/.git" ] && _dgd_real=1
+  _dgd_g=$(git -C "$_dgd_w" rev-parse --git-dir 2>/dev/null) || _dgd_g=""
+  _dgd_c=$(git -C "$_dgd_w" rev-parse --git-common-dir 2>/dev/null) || _dgd_c=""
   case "$_dgd_g" in /*) : ;; *) _dgd_g="$_dgd_w/$_dgd_g" ;; esac
   case "$_dgd_c" in /*) : ;; *) _dgd_c="$_dgd_w/$_dgd_c" ;; esac
-  _dgd_g=$(cd -P "$_dgd_g" 2>/dev/null && pwd -P) || return 1
-  _dgd_c=$(cd -P "$_dgd_c" 2>/dev/null && pwd -P) || return 1
+  _dgd_g=$(cd -P "$_dgd_g" 2>/dev/null && pwd -P) || _dgd_g=""
+  _dgd_c=$(cd -P "$_dgd_c" 2>/dev/null && pwd -P) || _dgd_c=""
+  # A .git folder that git passes over leaves git reporting an outer repository.
+  if [ "$_dgd_real" -eq 1 ] && [ "$_dgd_g" != "$_dgd_w/.git" ]; then
+    ds_target_msg "$_dgd_w/.git is not a valid git folder; nothing is written there"
+    return 1
+  fi
+  [ -n "$_dgd_g" ] && [ -n "$_dgd_c" ] || { ds_target_msg "$1 is not a git repository"; return 1; }
   _dgd_own=0
-  if [ ! -L "$_dgd_w/.git" ] && [ -d "$_dgd_w/.git" ]; then
+  if [ "$_dgd_real" -eq 1 ]; then
     _dgd_own=1
   elif [ -f "$_dgd_g/gitdir" ] \
     && [ "$(ds_parent_resolved "$_dgd_g" "$(cat "$_dgd_g/gitdir")")" = "$_dgd_w/.git" ]; then
     _dgd_own=1
   else
-    _dgd_cw=$(git config --file "$_dgd_g/config" core.worktree 2>/dev/null) || _dgd_cw=""
+    # git keeps the key in config.worktree under sparse checkout.
+    _dgd_cw=$(git config --file "$_dgd_g/config.worktree" core.worktree 2>/dev/null) \
+      || _dgd_cw=$(git config --file "$_dgd_g/config" core.worktree 2>/dev/null) || _dgd_cw=""
     case "$_dgd_cw" in ''|/*) : ;; *) _dgd_cw="$_dgd_g/$_dgd_cw" ;; esac
     if [ -n "$_dgd_cw" ] && [ "$(cd -P "$_dgd_cw" 2>/dev/null && pwd -P)" = "$_dgd_w" ]; then
       _dgd_own=1
     fi
   fi
   if [ "$_dgd_own" -ne 1 ]; then
-    ds_target_msg "$_dgd_w/.git names the git folder $_dgd_g, which does not name this work tree back; nothing is written there. If it is this project's own, run: git config --file '$_dgd_g/config' core.worktree '$_dgd_w'"
+    _dgd_way="If it is this project's own, run: git config --file $(ds_sh_quote "$_dgd_g/config") core.worktree $(ds_sh_quote "$_dgd_w")"
+    [ ! -f "$_dgd_g/gitdir" ] || _dgd_way="If this is a worktree of yours that was moved, run in it: git worktree repair"
+    ds_target_msg "$_dgd_w/.git names the git folder $_dgd_g, which does not name this work tree back; nothing is written there. $_dgd_way"
     return 1
   fi
   if [ "$_dgd_c" != "$_dgd_g" ] && [ "$(dirname "$_dgd_g")" != "$_dgd_c/worktrees" ]; then
@@ -2301,13 +2324,13 @@ ds_git_dirs() {
 }
 
 # ds_state_folder_link ROOT — prints the first link among .clagentic,
-# .clagentic/lite and what lies below lite. The other entries of .clagentic are
-# the person's own and are only read.
+# .clagentic/lite and the entries directly in lite; nothing is written deeper.
+# The other entries of .clagentic are the person's own and are only read.
 ds_state_folder_link() {
   if [ -L "$1/.clagentic" ]; then
     printf '%s\n' "$1/.clagentic"
   else
-    find "$1/.clagentic/lite" -type l 2>/dev/null | head -n 1
+    find "$1/.clagentic/lite" -maxdepth 1 -type l 2>/dev/null | head -n 1 | LC_ALL=C tr -d '\001-\011\013-\037\177'
   fi
 }
 
@@ -2315,6 +2338,6 @@ ds_state_folder_link() {
 ds_state_folder_check() {
   _dsf_l=$(ds_state_folder_link "$1")
   [ -z "$_dsf_l" ] && return 0
-  ds_target_msg "$_dsf_l is a link; clagentic-lite does not write through it, and commits and pushes here are refused until it is gone. Remove the link, then run: clagentic-lite enroll --force '$1'"
+  ds_target_msg "$_dsf_l is a link; clagentic-lite does not write through it, and commits and pushes here are refused until it is gone. Remove the link, then run: clagentic-lite enroll --force $(ds_sh_quote "$1")"
   return 1
 }

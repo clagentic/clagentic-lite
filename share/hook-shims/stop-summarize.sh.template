@@ -188,6 +188,7 @@ PY
   # Write handoff frame — best-effort, must not block or error.
   # Disabled by CLAGENTIC_DISABLE_HANDOFF=1.
   if [ "${CLAGENTIC_DISABLE_HANDOFF:-0}" != "1" ]; then
+    ds_state_folder_check "$REPO_ROOT" || exit 0  # it may have changed by now
     HANDOFF_FILE="$REPO_ROOT/.clagentic/lite/handoff.md"
     HANDOFF_TS=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "unknown")
     python3 - "$HANDOFF_FILE" "$HANDOFF_TS" "$SESSION_ID" "$SUMMARY" "$LAST_TURN" <<'PY' 2>/dev/null || true
