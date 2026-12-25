@@ -981,6 +981,25 @@ class TestProjectWriteTargets(unittest.TestCase):
                     self.assertEqual(rc, 0, out)
                 self.assertEqual(listed(), [other, moved], out)
 
+    def test_a_registry_without_a_last_line_break(self):
+        p = _Project(self)
+        first, second = os.path.join(p.root, "first"), os.path.join(p.root, "second")
+        p.init(first)
+        p.init(second)
+        rc, out = p.run("enroll", first, second)
+        self.assertEqual(rc, 0, out)
+        registry = os.path.join(p.home, ".local", "state", "clagentic", "registry")
+        with open(registry) as f:
+            listed = f.read().rstrip("\n")
+        with open(registry, "w") as f:
+            f.write(listed)
+        rc, out = p.run("unenroll", first)
+        self.assertEqual(rc, 0, out)
+        with open(registry) as f:
+            self.assertEqual(f.read().split(), [second], out)
+        rc, out = p.run("enroll", second)
+        self.assertIn("already enrolled", out)
+
     def test_a_tracked_database_in_a_subfolder(self):
         p = _Project(self, files=[("sub/.clagentic/lite/memory.db", ""),
                                   ("sub/.clagentic/lite/audit.db", "")])
@@ -1023,11 +1042,27 @@ class TestProjectWriteTargets(unittest.TestCase):
             with self.subTest("elsewhere", command=command[-1]):
                 for call in calls(held, command):
                     self.assertIn("--setting-sources user", call)
+        # Pointers that name an enrolled project lying elsewhere, in a folder
+        # without git and in a bare git folder.
+        loose, bare = os.path.join(p.root, "loose"), os.path.join(p.root, "bare")
+        _git(env, p.root, "init", "-q", "--bare", bare)
+        for elsewhere in (loose, bare):
+            _write(os.path.join(elsewhere, ".clagentic-project"), p.repo + "\n")
+            for command in ([cli, "doctor"], [client, "review"]):
+                with self.subTest(os.path.basename(elsewhere), command=command[-1]):
+                    for call in calls(elsewhere, command):
+                        self.assertIn("--setting-sources user", call)
         sub, tree = os.path.join(p.repo, "sub"), os.path.join(p.root, "wt")
         os.makedirs(sub)
         _git(env, p.repo, "worktree", "add", "-q", tree, "-b", "side")
+        # A wrapper holds its project inside it.
         wrapper = os.path.join(p.root, "wrap")
-        _write(os.path.join(wrapper, ".clagentic-project"), p.repo + "\n")
+        nested = os.path.join(wrapper, "nested")
+        os.makedirs(wrapper)
+        p.init(nested)
+        rc, out = p.run("enroll", nested)
+        self.assertEqual(rc, 0, out)
+        _write(os.path.join(wrapper, ".clagentic-project"), nested + "\n")
         for cwd in (sub, tree, wrapper):
             with self.subTest("own", cwd=os.path.basename(cwd)):
                 for call in calls(cwd, [client, "review"]):
