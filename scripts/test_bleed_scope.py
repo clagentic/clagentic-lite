@@ -45,6 +45,7 @@ Run with: python3 -m unittest scripts.test_bleed_scope -v
 """
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -354,6 +355,200 @@ class TestBleedBranchDiffFreshness(unittest.TestCase):
         self.assertIn("full-tree scan", result.stderr)
         self.assertIn("not provably current", result.stderr)
         self.assertNotIn("branch diff", result.stderr)
+
+
+# Names git would quote, or a shell would take apart, if a listing were not
+# read with -z and line by line.
+_ODD_NAMES = (
+    "it's.txt", 'a"quote.txt', " leading.txt", "trailing.txt ", "a\ttab.txt",
+    "a\\backslash.txt", "caf\u00e9.txt", "-hyphen.txt", "star*.txt",
+    "what?.txt", "br[1].txt",
+)
+_ACCENT = "caf\u00e9.txt"
+_BOTH = ("bleed", "ship")
+
+
+def _git(work, *args):
+    return subprocess.run(["git", "-C", work] + list(args), check=True, capture_output=True,
+                          text=True, env={**os.environ, **_GIT_ENV}).stdout.strip()
+
+
+def _put(work, name, text="clean\n"):
+    with open(os.path.join(work, name), "w") as f:
+        f.write(text)
+
+
+def _stage(work, name, text="clean\n"):
+    _put(work, name, text)
+    _git(work, "--literal-pathspecs", "add", "--", name)
+
+
+def _commit(work, *names):
+    for name in names:
+        _stage(work, name, "clean\n")
+    _git(work, "commit", "-q", "-m", "c")
+
+
+# Each row builds one state; `word` is the text of the plain file a_plain.
+def _only_deletion(work, word):
+    _put(work, "a_plain", word)
+    _git(work, "add", "a_plain")
+    _git(work, "commit", "-q", "-m", "plain")
+    _git(work, "rm", "-q", "gone")
+
+
+def _last_is_deletion(work, word):
+    _commit(work, "z_gone")
+    _stage(work, "a_plain", word)
+    _git(work, "rm", "-q", "z_gone")
+
+
+def _last_is_dangling_link(work, word):
+    _stage(work, "a_plain", word)
+    os.symlink("nowhere", os.path.join(work, "z_link"))
+    _git(work, "add", "z_link")
+
+
+def _submodule_entry(work, word):
+    if _MARKER in word:
+        _stage(work, "a_plain", word)
+    _git(work, "update-index", "--add", "--cacheinfo",
+         "160000,%s,sub" % _git(work, "rev-parse", "HEAD"))
+
+
+def _line_break_name(work, word):
+    _stage(work, "two\nlines.txt", word)
+
+
+def _accented_name_alone(work, word):
+    _stage(work, _ACCENT, word)
+
+
+def _staged_but_gone(work, word):
+    _stage(work, "a_plain", word)
+    os.remove(os.path.join(work, "a_plain"))
+
+
+def _listing_fails(pattern):
+    def setup(work, word):
+        # Only the call shape of the gate fails; the other callers of ls-files go on.
+        if "HEAD" in pattern:
+            _git(work, "checkout", "-q", "-b", "feature")
+            _commit(work, "a_plain")
+        elif "cached" in pattern:
+            _stage(work, "a_plain", word)
+        bin_dir = os.path.join(os.path.dirname(work), "bin")
+        os.makedirs(bin_dir)
+        _put(bin_dir, "git", '#!/bin/sh\ncase "$3 $4" in %s) exit 128 ;; esac\nexec %s "$@"\n' % (pattern, shutil.which("git")))
+        os.chmod(os.path.join(bin_dir, "git"), stat.S_IRWXU)
+    return setup
+
+
+# (label, setup, word in a_plain?, exit code, audit outcome, text on stderr)
+_STATES = [
+    (label + (" with word" if word else ""), setup, word, int(word), "block" if word else "pass",
+     "a_plain" if word else "")
+    for label, setup in (("only a deletion", _only_deletion), ("last is a deletion", _last_is_deletion),
+                         ("last is a dangling link", _last_is_dangling_link),
+                         ("submodule entry", _submodule_entry))
+    for word in (False, True)
+] + [
+    ("line break in a name", _line_break_name, False, 1, "block", "line break"),
+    ("line break in a name with word", _line_break_name, True, 1, "block", "line break"),
+    ("accented name alone", _accented_name_alone, False, 0, "pass", ""),
+    ("staged but gone", _staged_but_gone, False, 1, "block", "a_plain"),
+    ("staged list fails", _listing_fails('"diff --cached"'), False, 1, "block", "cannot list"),
+    ("branch list fails", _listing_fails('"diff "*...HEAD'), False, 1, "block", "cannot list"),
+    ("full list fails", _listing_fails('"ls-files "*'), False, 1, "block", "cannot list"),
+]
+
+
+class TestBleedReadsEveryListedFile(unittest.TestCase):
+    """The gate says clean only when it has read every listed file."""
+
+    def _repo(self, commit=True):
+        tmp = tempfile.mkdtemp(prefix="clagentic-test-bleed-names-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        origin, work, home = (os.path.join(tmp, n) for n in ("origin.git", "work", "home"))
+        os.makedirs(home)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True)
+        subprocess.run(["git", "clone", "-q", origin, work], check=True, capture_output=True)
+        _write_pattern_file(work)
+        if commit:
+            _git(work, "symbolic-ref", "HEAD", "refs/heads/main")
+            _commit(work, "gone")
+            _git(work, "push", "-q", "origin", "main")
+        return work, home
+
+    def _gate(self, work, home, mode, *args):
+        env = {"HOME": home, "CLAGENTIC_DEFAULT_BRANCH": "main", "CLAGENTIC_GATES": "bleed"}
+        bin_dir = os.path.join(os.path.dirname(work), "bin")
+        if mode == "ship":
+            env["PATH"] = os.environ["PATH"]
+            if os.path.isdir(bin_dir):
+                env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+            result = subprocess.run(["sh", os.path.join(REAL_SCRIPTS_DIR, "gates.sh"), "ship"],
+                                    capture_output=True, text=True, cwd=work,
+                                    env={**os.environ, **env, "CLAGENTIC_PROJECT_ROOT": work})
+        else:
+            result = _run_cmd_bleed(work, list(args), env,
+                                    bin_dir if os.path.isdir(bin_dir) else None)
+        db = sqlite3.connect(os.path.join(work, ".clagentic", "lite", "audit.db"))
+        try:
+            row = db.execute("SELECT outcome FROM gate_runs WHERE gate='bleed' "
+                             "ORDER BY id DESC LIMIT 1").fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        finally:
+            db.close()
+        return result, row and row[0]
+
+    def test_odd_names(self):
+        for word, code, outcome in ((_MARKER + "\n", 1, "block"), ("clean\n", 0, "pass")):
+            work, home = self._repo()
+            _git(work, "checkout", "-q", "-b", "feature")
+            for name in _ODD_NAMES + ("zz_plain",):
+                _stage(work, name, "clean\n" if name == "zz_plain" else word)
+            for scope, mode, args in (("staged", "bleed", ()), ("ship", "ship", ()),
+                                      ("branch", "bleed", ()), ("full", "bleed", ("--full-scan",))):
+                if scope == "branch":
+                    _git(work, "commit", "-q", "-m", "names")
+                with self.subTest(scope=scope, outcome=outcome):
+                    result, row = self._gate(work, home, mode, *args)
+                    seen = (result.returncode, row)
+                    self.assertEqual(seen, (code, outcome), result.stdout + result.stderr)
+                    if code:
+                        unnamed = [n for n in _ODD_NAMES
+                                   if os.path.join(work, n) + "\n" not in result.stderr]
+                        self.assertEqual(unnamed, [], result.stderr)
+
+    def test_states(self):
+        for label, setup, word, code, outcome, says in _STATES:
+            for mode in _BOTH:
+                with self.subTest(label, mode=mode):
+                    work, home = self._repo()
+                    setup(work, _MARKER + "\n" if word else "clean\n")
+                    result, row = self._gate(work, home, mode)
+                    self.assertEqual((result.returncode, row), (code, outcome),
+                                     result.stdout + result.stderr)
+                    self.assertIn(says, result.stderr)
+
+    def test_ignore_line_is_the_real_name(self):
+        work, home = self._repo()
+        _stage(work, _ACCENT, _MARKER + "\n")
+        _stage(work, "zz_plain")
+        for line, code in ((_ACCENT, 0), ('"caf\\303\\251.txt"', 1)):
+            with self.subTest(line=line):
+                _put(work, ".clagentic-bleed-ignore", line + "\n")
+                result, _ = self._gate(work, home, "bleed")
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+    def test_nothing_to_list_is_not_an_error(self):
+        for commit in (False, True):
+            with self.subTest(commit=commit):
+                work, home = self._repo(commit)
+                result, row = self._gate(work, home, "bleed")
+                self.assertEqual((result.returncode, row), (0, "pass"), result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

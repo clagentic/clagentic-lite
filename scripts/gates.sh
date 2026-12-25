@@ -2128,6 +2128,24 @@ PY
   fi
 }
 
+# _bleed_names GIT-ARG... — the one reading of file names from git: asked with
+# -z, printed one to a line. A name holding a line break would read as two, so
+# it is looked for first. On status 1 the output is the reason.
+_bleed_names() {
+  _bn_raw=$(mktemp -t clagentic-bleed-names.XXXXXX) || { echo "cannot make a temporary file"; return 1; }
+  _git "$@" -z > "$_bn_raw" 2>/dev/null || { rm -f "$_bn_raw"; echo "git cannot list the files"; return 1; }
+  _bn_bad=$(tr '\n\000' '\001\n' < "$_bn_raw" | LC_ALL=C grep -F "$(printf '\001')" | tr '\001' '?')
+  [ -z "$_bn_bad" ] || { rm -f "$_bn_raw"; echo "a file name holds a line break: $_bn_bad"; return 1; }
+  tr '\000' '\n' < "$_bn_raw" || { echo "cannot read the file list"; return 1; }
+  rm -f "$_bn_raw"
+}
+
+_bleed_stop() {
+  rm -f "$_BLEED_TMP"
+  echo "[gates/bleed] BLOCKED — $1" 1>&2
+  cmd_log_run bleed block "$1"
+}
+
 cmd_bleed() {
   _gate_check_args bleed "--full-scan" "" "$@" || return 2
   # Internal-bleed scan: grep the changed-file set for patterns loaded from a
@@ -2213,7 +2231,8 @@ cmd_bleed() {
   fi
 
   # Strip comments/blanks into a temp file of active patterns.
-  _BLEED_TMP=$(mktemp -t clagentic-bleed-pats.XXXXXX)
+  _BLEED_TMP=$(mktemp -t clagentic-bleed-pats.XXXXXX) || { _bleed_stop "cannot make a temporary file"; return 1; }
+  [ -r "$_BLEED_PAT_FILE" ] || { _bleed_stop "cannot read the pattern file"; return 1; }
   grep -v '^[[:space:]]*#' "$_BLEED_PAT_FILE" | grep -v '^[[:space:]]*$' > "$_BLEED_TMP" || true
   if [ ! -s "$_BLEED_TMP" ]; then
     rm -f "$_BLEED_TMP"
@@ -2247,8 +2266,8 @@ cmd_bleed() {
   # never touches) — force full scan rather than silently narrowing.
   _BLEED_PAT_FILE_REL=${_BLEED_PAT_FILE#"$REPO_ROOT"/}
   if [ "$_BLEED_FULL_SCAN" != "1" ]; then
-    _BLEED_STAGED_CHECK=$(_git diff --cached --name-only 2>/dev/null || true)
-    if printf '%s\n' "$_BLEED_STAGED_CHECK" | grep -qF "$_BLEED_PAT_FILE_REL" 2>/dev/null; then
+    _BLEED_STAGED=$(_bleed_names diff --cached --name-only --diff-filter=d) || { _bleed_stop "$_BLEED_STAGED"; return 1; }
+    if printf '%s\n' "$_BLEED_STAGED" | grep -qF "$_BLEED_PAT_FILE_REL" 2>/dev/null; then
       _BLEED_FULL_SCAN=1
       _BLEED_SCOPE_REASON="pattern file changed in this diff"
     fi
@@ -2259,15 +2278,9 @@ cmd_bleed() {
     # lr-da1f28 sweep: was a bare `git -C "$REPO_ROOT" ls-files`, bypassing
     # `_git` (and its scoping) for no documented reason — this is the same
     # file-set the rest of cmd_bleed already resolves via `_git`.
-    _BLEED_FILES=$(_git ls-files 2>/dev/null) || {
-      rm -f "$_BLEED_TMP"
-      echo "[gates/bleed] git ls-files failed — skipping" 1>&2
-      cmd_log_run bleed pass "git ls-files failed (non-blocking)"
-      return 0
-    }
+    _BLEED_FILES=$(_bleed_names ls-files) || { _bleed_stop "$_BLEED_FILES"; return 1; }
     echo "[gates/bleed] full-tree scan ($_BLEED_SCOPE_REASON)" 1>&2
   else
-    _BLEED_STAGED=$(_git diff --cached --name-only 2>/dev/null || true)
     if [ -n "$_BLEED_STAGED" ]; then
       _BLEED_FILES="$_BLEED_STAGED"
       _BLEED_SCOPE_REASON="staged diff"
@@ -2305,7 +2318,7 @@ cmd_bleed() {
         rm -f "$_BLEED_FRESH_ERR_TMP"
 
         if [ -n "$_BLEED_FRESH_TIP" ]; then
-          _BLEED_FILES=$(_git diff "${_BLEED_FRESH_TIP}...HEAD" --name-only 2>/dev/null || true)
+          _BLEED_FILES=$(_bleed_names diff "${_BLEED_FRESH_TIP}...HEAD" --name-only --diff-filter=d) || { _bleed_stop "$_BLEED_FILES"; return 1; }
           _BLEED_SCOPE_REASON="branch diff vs origin/${_BLEED_DEFAULT_BRANCH}"
         else
           # Unverifiable/stale baseline: fail toward MORE coverage, never
@@ -2325,12 +2338,7 @@ cmd_bleed() {
       if [ -z "$_BLEED_FILES" ] && [ -z "$_BLEED_SCOPE_REASON" ]; then
         # lr-da1f28 sweep: same bare `git -C "$REPO_ROOT"` bypass as the
         # full-scan branch above — no documented reason to skip `_git` here.
-        _BLEED_FILES=$(_git ls-files 2>/dev/null) || {
-          rm -f "$_BLEED_TMP"
-          echo "[gates/bleed] git ls-files failed — skipping" 1>&2
-          cmd_log_run bleed pass "git ls-files failed (non-blocking)"
-          return 0
-        }
+        _BLEED_FILES=$(_bleed_names ls-files) || { _bleed_stop "$_BLEED_FILES"; return 1; }
         _BLEED_SCOPE_REASON="full-tree fallback (no staged changes, no usable branch baseline)"
       fi
     fi
@@ -2339,7 +2347,7 @@ cmd_bleed() {
 
   # Always exclude .git/ and .clagentic/ (binary DBs, pattern files).
   _BLEED_FILES=$(printf '%s\n' "$_BLEED_FILES" \
-    | grep -v -e '^\.git/' -e '^\.clagentic/' || true)
+    | LC_ALL=C grep -v -e '^\.git/' -e '^\.clagentic/' || true)
 
   if [ -z "$_BLEED_FILES" ]; then
     rm -f "$_BLEED_TMP"
@@ -2352,7 +2360,7 @@ cmd_bleed() {
   if [ -f "$_BLEED_IGNORE" ]; then
     while IFS= read -r _BLINE; do
       case "$_BLINE" in ''|'#'*) continue ;; esac
-      _BLEED_FILES=$(printf '%s\n' "$_BLEED_FILES" | grep -vF "$_BLINE" || true)
+      _BLEED_FILES=$(printf '%s\n' "$_BLEED_FILES" | LC_ALL=C grep -vF -- "$_BLINE" || true)
     done < "$_BLEED_IGNORE"
   fi
 
@@ -2362,21 +2370,19 @@ cmd_bleed() {
     return 0
   fi
 
-  # Only scan files that still exist in the working tree (a diff-scoped list
-  # can include deletions, which have nothing left to grep).
-  _BLEED_FILES=$(printf '%s\n' "$_BLEED_FILES" \
-    | while IFS= read -r _bf; do [ -f "$REPO_ROOT/$_bf" ] && printf '%s\n' "$_bf"; done)
-
-  if [ -z "$_BLEED_FILES" ]; then
-    rm -f "$_BLEED_TMP"
-    _cmd_log_run_checked_pass bleed "no existing files to scan ($_BLEED_SCOPE_REASON)"
-    return 0
-  fi
-
-  # Scan: grep -f reads patterns from file; -I skips binary; -l names files only.
-  # Prepend REPO_ROOT so xargs can reach files from any cwd.
-  _BLEED_HITS=$(printf '%s\n' "$_BLEED_FILES" \
-    | xargs -I{} grep -lIf "$_BLEED_TMP" -- "$REPO_ROOT/{}" 2>/dev/null || true)
+  # On status 2 the last path printed was not read. Left out by rule: a link with
+  # no file behind it, a submodule, in a full scan a work-tree-only deletion.
+  _BLEED_HITS=$(printf '%s\n' "$_BLEED_FILES" | while IFS= read -r _bf; do
+    _bp="$REPO_ROOT/$_bf"
+    if [ ! -f "$_bp" ]; then
+      [ -L "$_bp" ] && continue
+      case "$_BLEED_SCOPE_REASON" in ("staged diff"|"branch "*) ;; (*) { [ ! -e "$_bp" ] || [ -d "$_bp" ]; } && continue ;; esac
+      case "$(_git --literal-pathspecs ls-files -s -- "$_bf" 2>/dev/null)" in ("160000 "*) continue ;; esac
+      printf '%s\n' "$_bp"; exit 2
+    fi
+    _brc=0; grep -qIf "$_BLEED_TMP" -- "$_bp" 2>/dev/null || _brc=$?
+    case "$_brc" in (0) printf '%s\n' "$_bp" ;; (1) ;; (*) printf '%s\n' "$_bp"; exit 2 ;; esac
+  done) || { _bleed_stop "cannot read: $(printf '%s\n' "$_BLEED_HITS" | tail -n 1)"; return 1; }
   rm -f "$_BLEED_TMP"
 
   if [ -n "$_BLEED_HITS" ]; then
@@ -7878,8 +7884,7 @@ _FAILURE_WORDS = (
 # directive. This lint is warn-only and does not rewrite these six gates'
 # behavior -- most of these are real, pre-existing "pass" outcomes whose
 # details string names a reason the underlying tool did not actually scan
-# anything (deps/no-package-sources, bleed/empty-pattern-file,
-# bleed/git-ls-files-failed). Keyed as (gate, details) so a NEW violation
+# anything (deps/no-package-sources, bleed/empty-pattern-file). Keyed as (gate, details) so a NEW violation
 # (different gate, or the same gate with new/changed wording) is not
 # silently absorbed by this allowlist -- only an EXACT match to one of
 # these known lines is suppressed from the warning output below.
@@ -7911,7 +7916,6 @@ _FAILURE_WORDS = (
 _KNOWN_VIOLATIONS = {
     ("deps", "no package sources found"),
     ("bleed", "empty pattern file"),
-    ("bleed", "git ls-files failed (non-blocking)"),
 }
 
 findings = []
