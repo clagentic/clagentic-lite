@@ -845,6 +845,68 @@ class TestProjectWriteTargets(unittest.TestCase):
         self.assert_commands(donor, None)
         self.assert_commands(_Project(self), None)
 
+    def test_settings_of_a_project_are_used_once_it_is_enrolled(self):
+        settings = ((".clagentic/config", ': > "$HOME/used-config"\n'),
+                    (".env", ': > "$HOME/used-env"\n'))
+
+        def used(p):
+            return sorted(n for n in os.listdir(p.home) if n.startswith("used-"))
+
+        def cli(p, cwd, *argv):
+            for name in used(p):
+                os.remove(os.path.join(p.home, name))
+            proc = subprocess.run(
+                [os.path.join(self.tool, "bin", "clagentic-lite")] + list(argv), cwd=cwd,
+                env=p.env, capture_output=True, text=True, timeout=120,
+                stdin=subprocess.DEVNULL)
+            return proc.returncode, proc.stdout + proc.stderr
+
+        clone = _Project(self, files=settings)
+        _write(os.path.join(clone.home, ".config", "clagentic", "lite", "config"),
+               ': > "$HOME/used-global"\n')
+        for argv in (["remember", "a note"], ["recall", "note"], ["gates", "status"],
+                     ["gates", "secrets"]):
+            with self.subTest("not enrolled", argv=argv):
+                _rc, out = cli(clone, clone.repo, *argv)
+                self.assertEqual(used(clone), ["used-global"], out)
+                self.assertIn("not enrolled", out)
+
+        plain = _Project(self)
+        rc, out = cli(plain, plain.repo, "remember", "a note")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("not enrolled", out)
+
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        tree = os.path.join(p.root, "wt")
+        _git(p.env, p.repo, "worktree", "add", "-q", tree, "-b", "side")
+        sub = os.path.join(p.repo, "sub")
+        os.makedirs(sub)
+        os.symlink(p.repo, os.path.join(p.root, "by-link"))
+        for folder in (p.repo, tree):
+            for name, text in settings:
+                _write(os.path.join(folder, name), text)
+        # A side file in a worktree of an enrolled project is an ordinary leftover.
+        _write(os.path.join(tree, ".clagentic", "lite", "memory.db-journal"), "")
+        for cwd in (p.repo, sub, os.path.join(p.root, "by-link"), tree):
+            with self.subTest("enrolled", cwd=os.path.basename(cwd)):
+                rc, out = cli(p, cwd, "gates", "status")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(used(p), ["used-config", "used-env"], out)
+        rc, out = cli(p, tree, "remember", "a note")
+        self.assertEqual(rc, 0, out)
+
+        # A .git file that names the enrolled git folder is not a worktree of it.
+        other = os.path.join(p.root, "other")
+        for name, text in settings:
+            _write(os.path.join(other, name), text)
+        for named in (os.path.join(p.repo, ".git"), os.path.join(p.repo, ".git", "worktrees", "wt")):
+            with self.subTest("unproven", named=os.path.basename(named)):
+                _write(os.path.join(other, ".git"), "gitdir: %s\n" % named)
+                _rc, out = cli(p, other, "gates", "status")
+                self.assertEqual(used(p), [], out)
+
     def test_shared_file_link_inside_the_project_stays_a_link(self):
         p = _Project(self, [("CLAUDE.md", "AGENTS.md")])
         _write(os.path.join(p.repo, "AGENTS.md"), "# AGENTS.md\n<!-- %s -->\n" % MARK)
