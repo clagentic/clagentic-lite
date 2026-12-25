@@ -37,8 +37,9 @@ ENROLLED = ["enrolled", "enrolled subfolder", "enrolled worktree", "enrolled and
 SUB = "d\u00e9p\u00f4t a"
 
 # A folder that came with its own .git can name a program in its settings. These
-# commands ask git for the changes, and git then starts that program by itself.
-GIT_OWN = {"gates secrets", "gates review"}
+# gates ask git for the changes, and git then starts that program by itself.
+GIT_OWN = {"gates secrets", "gates review", "gates adversarial", "gates merge-gate",
+           "gates profile", "gates ship"}
 # The text a database of the project holds.
 AUTHOR = "TEXT-FROM-THE-PROJECT"
 # The stand-in client runs the hook of the folder unless it is told to read no
