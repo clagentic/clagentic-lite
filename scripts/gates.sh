@@ -301,6 +301,7 @@ _gate_check_args() {
 
 AUDIT_DB="$REPO_ROOT/.clagentic/lite/audit.db"
 ds_state_folder_check "$REPO_ROOT" || exit 1
+ds_may_open_databases "$REPO_ROOT" || exit 1
 mkdir -p "$REPO_ROOT/.clagentic/lite"
 
 cmd_init() {

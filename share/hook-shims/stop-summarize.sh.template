@@ -50,6 +50,7 @@ DEBOUNCE="${CLAGENTIC_SUMMARIZE_DEBOUNCE_SEC:-20}"
 REPO_ROOT=$(ds_repo_root || pwd)
 # A linked state folder: nothing is written for this project.
 ds_state_folder_check "$REPO_ROOT" || exit 0
+ds_may_open_databases "$REPO_ROOT" 2>/dev/null || exit 0
 PAYLOAD=$(cat 2>/dev/null || true)
 
 # Pull transcript_path / session_id via real JSON parsing — NOT sed, which

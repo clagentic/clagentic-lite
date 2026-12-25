@@ -53,7 +53,7 @@ fi
 # ---- 1. Recent session summaries ----------------------------------------
 
 RECENT=""
-if [ -f "$MEMORY_DB" ]; then
+if [ -f "$MEMORY_DB" ] && ds_may_open_databases "${MEMORY_DB%/.clagentic/lite/memory.db}" 2>/dev/null; then
   RECENT=$(sqlite3 "$MEMORY_DB" \
     "SELECT '[' || ts || '] ' || summary FROM turns ORDER BY ts DESC LIMIT 3;" 2>/dev/null || true)
 fi

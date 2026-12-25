@@ -665,6 +665,7 @@ ds_audit_log() {
   [ -f "$DB" ] || return 0
   # Silent: the callers are guards, which go on blocking.
   [ -z "$(ds_state_folder_link "$RR")" ] || return 0
+  ds_may_open_databases "$RR" 2>/dev/null || return 0
   G_ESC=$(ds_sql_escape "$GATE")
   O_ESC=$(ds_sql_escape "$OUTCOME")
   D_ESC=$(ds_sql_escape "$DETAILS")
@@ -2321,6 +2322,38 @@ ds_git_dirs() {
   DS_GIT_DIR="$_dgd_g"
   DS_GIT_COMMON="$_dgd_c"
   return 0
+}
+
+# ds_may_open_databases ROOT — true when ROOT is registered, or when no database
+# of it came with the repository: one with a side file beside it, or one that
+# git tracks. A registered project costs the one grep.
+DS_REGISTRY="${HOME:-}/.local/state/clagentic/registry"
+ds_may_open_databases() {
+  grep -qxF "$(cd -P "$1" 2>/dev/null && pwd -P)" "$DS_REGISTRY" 2>/dev/null && return 0
+  _dbc_bad=0
+  for _dbc_s in journal wal shm; do
+    for _dbc_f in "$1/.clagentic/lite/memory.db-$_dbc_s" "$1/.clagentic/lite/audit.db-$_dbc_s"; do
+      [ -e "$_dbc_f" ] || [ -L "$_dbc_f" ] || continue
+      ds_target_msg "$_dbc_f is already there, so the database beside it is not opened; remove that file, then run the command again"
+      _dbc_bad=1
+    done
+  done
+  # Asked without case, since some file systems open another spelling. A
+  # submodule at either folder holds its files in another repository.
+  # A folder that is no repository tracks nothing.
+  _dbc_ls=$(ds_git_env_scrub; git -C "$1" ls-files -s -- ':(icase).clagentic' 2>/dev/null) || {
+    [ -e "$1/.git" ] || return "$_dbc_bad"
+    ds_target_msg "cannot read the git index of $1"; return 1
+  }
+  _dbc_t=$(printf '%s\n' "$_dbc_ls" | awk -F '\t' '
+    { p = tolower($2) }
+    p ~ /^\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $2 }
+    /^160000 / && (p == ".clagentic" || p == ".clagentic/lite") { print $2 }') || return 1
+  if [ -n "$_dbc_t" ]; then
+    ds_target_msg "git tracks $(printf '%s' "$_dbc_t" | tr '\n' ' ') in $1. Lite keeps its databases local, and does not open databases that come with a repository. Remove them from the project (git rm, commit), then run the command again; keep a copy first if the databases are in use"
+    _dbc_bad=1
+  fi
+  return "$_dbc_bad"
 }
 
 # ds_state_folder_link ROOT — prints the first link among .clagentic,

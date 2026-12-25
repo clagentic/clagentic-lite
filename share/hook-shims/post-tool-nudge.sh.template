@@ -72,6 +72,7 @@ REPO_ROOT=$(ds_repo_root 2>/dev/null || true)
 if [ -n "$REPO_ROOT" ]; then ds_state_folder_check "$REPO_ROOT" || REPO_ROOT=""; fi
 AUDIT_DB=""
 [ -n "$REPO_ROOT" ] && AUDIT_DB="$REPO_ROOT/.clagentic/lite/audit.db"
+[ -z "$AUDIT_DB" ] || ds_may_open_databases "$REPO_ROOT" 2>/dev/null || AUDIT_DB=""
 
 # Message segments below are kept RAW (unescaped). ds_hook_emit_context
 # escapes the combined text once and fails closed (emits nothing) on any

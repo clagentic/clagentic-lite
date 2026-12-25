@@ -29,6 +29,7 @@ fi
 
 DB="$REPO_ROOT/.clagentic/lite/memory.db"
 ds_state_folder_check "$REPO_ROOT" || exit 1
+ds_may_open_databases "$REPO_ROOT" || exit 1
 mkdir -p "$REPO_ROOT/.clagentic/lite"
 
 # _mem_repo_root_is_scoped — true only when REPO_ROOT itself is the git repo

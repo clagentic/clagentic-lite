@@ -138,7 +138,7 @@ fi
 . "$SCRIPTS_DIR/remote-check.sh"
 
 SHARE_DIR="$CLAGENTIC_LITE_HOME/share"
-REGISTRY="$HOME/.local/state/clagentic/registry"
+REGISTRY="$DS_REGISTRY"
 
 # GLOBAL_CONFIG (lr-7939f8): lives under the PRODUCT namespace
 # ~/.config/clagentic/lite/, not the brand root ~/.config/clagentic/ --
@@ -2402,7 +2402,7 @@ _instr_write_wrapper() (
               [ -z "$_rel" ] && _rel="$_wr"
               _wcd_db="$_wr/.clagentic/lite/audit.db"
               _wcd_last=""
-              if [ -f "$_wcd_db" ]; then
+              if [ -f "$_wcd_db" ] && ds_may_open_databases "$_wr" 2>/dev/null; then
                 _wcd_last=$(sqlite3 "$_wcd_db" "SELECT MAX(ts) FROM gate_runs;" 2>/dev/null || true)
               fi
               [ -z "$_wcd_last" ] && _wcd_last="never"
@@ -3696,32 +3696,6 @@ _left_alone() {
   say "left $1 alone (a link; nothing is written there)"
 }
 
-# _databases_check REPO — a first enroll does not open a database that comes
-# with the repository: one with a side file beside it, or one that git tracks.
-_databases_check() {
-  _dbc_bad=0
-  for _dbc_s in journal wal shm; do
-    for _dbc_f in "$1/.clagentic/lite/memory.db-$_dbc_s" "$1/.clagentic/lite/audit.db-$_dbc_s"; do
-      [ -e "$_dbc_f" ] || [ -L "$_dbc_f" ] || continue
-      warn "$_dbc_f is already there and is not opened at a first enroll; remove it, then run enroll again"
-      _dbc_bad=1
-    done
-  done
-  # Asked without case, since some file systems open another spelling. A
-  # submodule at either folder holds its files in another repository.
-  _dbc_ls=$(git -C "$1" ls-files -s -- ':(icase).clagentic') \
-    || { warn "cannot read the git index of $1"; return 1; }
-  _dbc_t=$(printf '%s\n' "$_dbc_ls" | awk -F '\t' '
-    { p = tolower($2) }
-    p ~ /^\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $2 }
-    /^160000 / && (p == ".clagentic" || p == ".clagentic/lite") { print $2 }') || return 1
-  if [ -n "$_dbc_t" ]; then
-    warn "git tracks $(printf '%s' "$_dbc_t" | tr '\n' ' ') in $1. Lite keeps its databases local, and a first enroll does not open databases that come with a repository. Remove them from the project (git rm, commit), then run enroll again; keep a copy first if the databases are in use"
-    _dbc_bad=1
-  fi
-  return "$_dbc_bad"
-}
-
 # _project_targets_check REPO KIND MODE
 # Checks every place MODE (enroll, update, restamp) would write in REPO, before
 # the first write. Only what would be written can fail it.
@@ -3729,10 +3703,7 @@ _project_targets_check() {
   _ptc_r="$1"; _ptc_kind="$2"; _ptc_mode="$3"; _ptc_bad=0
   ds_state_folder_check "$_ptc_r" || _ptc_bad=1
   ds_git_dirs "$_ptc_r" || return 1
-  if [ "$_ptc_mode" = "enroll" ] \
-     && ! grep -qxF "$(cd -P "$_ptc_r" && pwd -P)" "$REGISTRY" 2>/dev/null; then
-    _databases_check "$_ptc_r" || _ptc_bad=1
-  fi
+  [ "$_ptc_mode" != "enroll" ] || ds_may_open_databases "$_ptc_r" || _ptc_bad=1
   _ptc_force=0
   [ "$_ptc_mode" = "enroll" ] && _ptc_force="${ENROLL_FORCE:-0}"
 
@@ -6143,6 +6114,8 @@ cmd_show() {
     _show_search="$(dirname "$_show_search")"
   done
 
+  ds_may_open_databases "$_show_root" || die "show: nothing was opened"
+
   case "$_show_sub" in
     memory)
       _db="$_show_root/.clagentic/lite/memory.db"
@@ -6205,6 +6178,7 @@ cmd_export() {
 
   [ -f "$_mem_db" ]   || die "export: no memory.db at $_mem_db — is this an enrolled repo?"
   [ -f "$_audit_db" ] || die "export: no audit.db at $_audit_db — is this an enrolled repo?"
+  ds_may_open_databases "$_export_root" || die "export: nothing was opened"
 
   if [ -z "$_export_output" ]; then
     _export_output="$_export_root/.clagentic/lite/report.html"
