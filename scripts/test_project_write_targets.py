@@ -1133,18 +1133,21 @@ class TestProjectWriteTargets(unittest.TestCase):
         for form, settings in forms:
             for argv in (["show", "memory"], ["recall", "x"], ["remember", "n"],
                          ["gates", "status"], ["enroll"]):
-                codes = []
+                plain = None
                 for stubs in ((), older):
                     with self.subTest(form, command=" ".join(argv), older=bool(stubs)):
                         p, folder = self.missing_object_project(form, settings, mark)
                         rc, out = self.program(p, folder, argv, stubs)
-                        codes.append(rc)
                         self.assertFalse(os.path.exists(os.path.join(p.home, "used-remote")), out)
-                        if stubs:
-                            with open(os.path.join(p.home, "older")) as f:
-                                self.assertIn("ls-files", f.read(), out)
-                with self.subTest(form, command=" ".join(argv), codes=codes):
-                    self.assertEqual(len(set(codes)), 1, codes)
+                        if not stubs:
+                            plain = rc
+                            continue
+                        with open(os.path.join(p.home, "older")) as f:
+                            self.assertIn("ls-files", f.read(), out)
+                        # An older git can die on the pipe to its refused fetch;
+                        # Lite then refuses, and says why.
+                        refused = rc != 0 and "cannot read the git index" in out
+                        self.assertTrue(rc == plain or refused, (plain, rc, out))
 
     def test_the_limit_on_fetching_stays_at_that_one_question(self):
         p = _Project(self)
