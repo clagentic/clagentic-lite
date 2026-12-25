@@ -72,6 +72,9 @@ TestCommitHookReadsCommittedIndex runs the installed hook through real `git
 commit` in an enrolled throwaway repository: the secrets gate reads the index
 git is committing from, and only when that index is the repository's own.
 
+The same rows run with a person's own hook that calls `clagentic-lite gates
+secrets`; `recall` and `remember` get no index from that command.
+
 Run with: python3 -m unittest scripts.test_gates_hook_git_env_isolation -v
 """
 import os
@@ -272,6 +275,7 @@ class TestGatesSecretsHookGitEnvIsolation(unittest.TestCase):
 # reports a finding when it holds the marker. STANDIN_OLD=1 makes it the form
 # without the `git` subcommand.
 _STANDIN = """#!/bin/sh
+[ -z "$SEEN" ] || echo "${GIT_INDEX_FILE-unset} $*" >> "$SEEN"
 [ "$1 $2" != "git --help" ] || exit "${STANDIN_OLD:-0}"
 for a; do dir=$a; done
 case " $* " in *" --staged "*) ! git -C "$dir" diff --cached -U0 | grep -q STANDIN-KEY ;; esac
@@ -289,7 +293,10 @@ _KEY_REFUSED = [
     ("commit -p", ["app.py"], [], ["commit", "-p", "-m", "x"], "", "y\n"),
     ("--amend -a", ["app.py"], [], ["commit", "--amend", "-a", "-m", "x"], "", None),
     ("staged, plain commit", ["app.py"], ["app.py"], ["commit", "-m", "x"], "", None),
+    ("-am from a subfolder", ["app.py"], [], ["commit", "-am", "x"], "sub", None),
 ]
+_OWN_HOOK_ROWS = [row for row in _KEY_REFUSED if row[0] in (
+    "commit -am", "commit FILE", "staged, plain commit", "-am from a subfolder")]
 # (name, file left with the key, git arguments)
 _CLEAN_MADE = [
     ("only the clean file by name", "app.py", ["commit", "-m", "x", "other.py"]),
@@ -325,7 +332,7 @@ class TestCommitHookReadsCommittedIndex(unittest.TestCase):
             self.assertEqual(r.returncode, 0, f"git {args}: {r.stdout}{r.stderr}")
         return r
 
-    def _enrolled(self, branch="main"):
+    def _enrolled(self, branch="main", enroll=True):
         """main, a feature branch and `side`, which conflicts with main; all
         commits are made before enroll."""
         # A new folder each time: enroll leaves a folder it already knows alone.
@@ -341,12 +348,33 @@ class TestCommitHookReadsCommittedIndex(unittest.TestCase):
             self._git("checkout", "-q", *ref)
             self._write("c.txt", name + "\n")
             self._git("commit", "-qm", name, "c.txt")
-        r = subprocess.run(
-            [os.path.join(shared_tool_home(), "bin", "clagentic-lite"), "enroll", self.repo],
-            cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        if enroll:
+            r = self._cli("enroll", self.repo)
+            self.assertEqual(r.returncode, 0, r.stderr)
         self._git("checkout", "-q", branch)
+
+    def _cli(self, *args, **extra):
+        return subprocess.run(
+            [os.path.join(shared_tool_home(), "bin", "clagentic-lite"), *args], cwd=self.repo,
+            env={**self.env, **extra}, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, timeout=120)
+
+    def _own_hook(self):
+        """A person's own commit hook that calls the command."""
+        hook = os.path.join(self.repo, ".git", "hooks", "pre-commit")
+        self._write(hook, "#!/bin/sh\nexec '%s' gates secrets\n"
+                    % os.path.join(shared_tool_home(), "bin", "clagentic-lite"))
+        os.chmod(hook, 0o755)
+
+    def _assert_row_refused(self, row):
+        _name, keyed, staged, args, folder, text = row
+        for path in keyed:
+            self._write(path, _KEY)
+        for path in staged:
+            if path not in keyed:
+                self._write(path, "x = 2\n")
+            self._git("add", path)
+        self._assert_refused(args, cwd=os.path.join(self.repo, folder), input=text)
 
     def _head(self, cwd):
         return self._git("rev-parse", "HEAD", cwd=cwd).stdout
@@ -369,16 +397,50 @@ class TestCommitHookReadsCommittedIndex(unittest.TestCase):
 
     def test_a_key_in_the_change_being_committed_is_refused(self):
         for branch in ("main", "feat"):
-            for name, keyed, staged, args, folder, text in _KEY_REFUSED:
-                with self.subTest(name, branch=branch):
+            for row in _KEY_REFUSED:
+                with self.subTest(row[0], branch=branch):
                     self._enrolled(branch)
-                    for path in keyed:
-                        self._write(path, _KEY)
-                    for path in staged:
-                        if path not in keyed:
-                            self._write(path, "x = 2\n")
-                        self._git("add", path)
-                    self._assert_refused(args, cwd=os.path.join(self.repo, folder), input=text)
+                    self._assert_row_refused(row)
+
+    def test_a_key_is_refused_by_an_own_hook_that_calls_the_command(self):
+        tree = os.path.join(self.iso.root, "own-tree")
+        for enroll in (True, False):
+            for row in _OWN_HOOK_ROWS:
+                with self.subTest(row[0], enrolled=enroll):
+                    self._enrolled(enroll=enroll)
+                    self._own_hook()
+                    self._assert_row_refused(row)
+        with self.subTest("linked worktree"):
+            self._enrolled()
+            self._own_hook()
+            self._git("worktree", "add", "-q", tree, "feat")
+            self._write(os.path.join(tree, "app.py"), _KEY)
+            self._assert_refused(["commit", "-am", "x"], cwd=tree, project=tree)
+
+    def test_the_command_gives_the_index_to_nothing_else(self):
+        self._enrolled()
+        seen = os.path.join(self.iso.root, "seen")
+        index = os.path.join(self.repo, ".git", "index")
+        # A git that records the variable, for the subcommands that run none of gitleaks.
+        stubs = self.env["PATH"].split(os.pathsep)[0]
+        self._write(os.path.join(stubs, "git"), '#!/bin/sh\necho "${GIT_INDEX_FILE-unset} $*"'
+                    ' >> "$SEEN_GIT"\nexec \'%s\' "$@"\n' % shutil.which("git"))
+        os.chmod(os.path.join(stubs, "git"), 0o755)
+        for args in (["recall", "x"], ["remember", "a note"]):
+            with self.subTest(args[0]):
+                if os.path.exists(seen):
+                    os.remove(seen)
+                r = self._cli(*args, GIT_INDEX_FILE=index, SEEN_GIT=seen)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                with open(seen) as f:
+                    self.assertEqual({line.split()[0] for line in f}, {"unset"})
+        with self.subTest("canary"):
+            os.remove(seen)
+            self._cli("gates", "secrets", GIT_INDEX_FILE=index, SEEN=seen, SEEN_GIT=seen + "-git",
+                      CLAGENTIC_SKIP_SECRETS_CANARY="0")
+            with open(seen) as f:
+                canary = [line.split()[0] for line in f if "--report-path" in line]
+            self.assertEqual(canary, ["unset"])
 
     def test_a_key_is_refused_from_other_places(self):
         link = os.path.join(self.iso.root, "link")

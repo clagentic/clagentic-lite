@@ -6392,6 +6392,8 @@ HTMLEOF
 # exceptions (see _cli_maybe_load_repo_env's own docstring for why enroll
 # specifically must not load it); recall/remember/gates exec into scripts
 # that load it themselves, so for those the latch decides here.
+# The index git named, noted before the latch scrubs it: only gates.sh gets it back.
+_CLI_INDEX_SET=${GIT_INDEX_FILE+1} _CLI_INDEX=${GIT_INDEX_FILE-}
 case "${1:-}:${2:-}" in
   init:*|enroll:*|gates:init) : ;;
   recall:*|remember:*|gates:*) _cli_latch_repo_env ;;
@@ -6440,6 +6442,7 @@ case "${1:-}" in
     # fail-closed check and abort this subcommand instead of running the
     # requested gate.
     unset CLAGENTIC_GATES_SOURCE_ONLY CLAGENTIC_GATES_DELIBERATE_SOURCE
+    [ -z "$_CLI_INDEX_SET" ] || export GIT_INDEX_FILE="$_CLI_INDEX"
     exec "$SCRIPTS_DIR/gates.sh" "$@"
     ;;
   "")
