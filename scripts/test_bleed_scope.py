@@ -605,5 +605,103 @@ class TestBleedReadsEveryListedFile(unittest.TestCase):
                 self.assertEqual((result.returncode, row), (0, "pass"), result.stdout + result.stderr)
 
 
+_GATES = ("bleed", "secrets", "deps", "sast", "review", "adversarial", "merge-gate")
+_OLD_LINE = "secrets,deps,sast,review,adversarial,merge-gate"
+# bleed runs for real; the gates that need a scanner or a model are stand-ins.
+_SHIP = """. "$0"; ds_load_env
+cmd_secrets() { :; }; cmd_deps() { :; }; cmd_sast() { :; }
+cmd_review() { :; }; cmd_adversarial() { :; }; cmd_merge_gate() { :; }
+cmd_ship
+"""
+_SHIPPED = object()  # keep the line of the settings file init writes
+
+# (label, where the list is set, list, blocked word committed?, exit code,
+#  gates left out, texts in the output)
+_LISTS = [
+    ("fresh settings, blocked word", "global", _SHIPPED, True, 1, (), ("BLOCKED at internal-bleed",)),
+    ("old shipped line", "global", _OLD_LINE, False, 0, (), ("bleed now runs too", "all blocking gates passed")),
+    ("old shipped line, blocked word", "global", _OLD_LINE, True, 1, (), ("BLOCKED at internal-bleed",)),
+    ("old shipped line in the project", "project", _OLD_LINE, False, 0, (), ("bleed now runs too",)),
+    ("spaces only", "global", "secrets deps sast", False, 1, None,
+     ("'secrets deps sast'", "'secrets,deps,sast'")),
+    ("capital letter", "global", "Secrets", False, 1, None, ("'Secrets'", "'secrets'")),
+    ("capital letter in the project", "project", "Secrets", False, 1, None, ("'Secrets'", "'secrets'")),
+    ("unknown word", "env", "nosuch", False, 1, None, ("'nosuch'",)),
+    ("only a comma", "env", ",", False, 1, None, ("','",)),
+    ("one good, one unknown", "env", "secrets,nosuch", False, 1, None, ("'nosuch'",)),
+    ("space after a comma", "env", "secrets, deps, sast", False, 0,
+     ("bleed", "review", "adversarial", "merge-gate"), ()),
+    ("a chosen list", "global", "secrets,review", False, 0,
+     ("bleed", "deps", "sast", "adversarial", "merge-gate"), ()),
+    ("a chosen list in the project", "project", "secrets,review", False, 0,
+     ("bleed", "deps", "sast", "adversarial", "merge-gate"), ()),
+    ("no setting", "env", None, False, 0, (), ("all blocking gates passed",)),
+    ("empty setting", "env", "", False, 0, (), ("all blocking gates passed",)),
+]
+
+
+class TestShipGateList(unittest.TestCase):
+    """ship runs every gate unless a person chose otherwise, and says so."""
+
+    def test_lists(self):
+        with open(os.path.join(TOOL_HOME, "share", "config.example")) as f:
+            example = f.read()
+        for label, where, value, word, code, left, says in _LISTS:
+            with self.subTest(label):
+                work, home = TestBleedReadsEveryListedFile._repo(self)
+                if not word and value != "secrets,review":
+                    os.remove(os.path.join(work, ".clagentic", "bleed-patterns"))
+                _git(work, "checkout", "-q", "-b", "feature")
+                _stage(work, "a_plain", _MARKER + "\n" if word else "clean\n")
+                _git(work, "commit", "-q", "-m", "feature")
+                env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAGENTIC_", "GIT_"))}
+                env.update(_GIT_ENV, HOME=home, CLAGENTIC_PROJECT_ROOT=work, CLAGENTIC_REPO_HOST="none",
+                           CLAGENTIC_GATES_SOURCE_ONLY="1", CLAGENTIC_GATES_DELIBERATE_SOURCE="1")
+                settings = os.path.join(home, ".config", "clagentic", "lite", "config")
+                os.makedirs(os.path.dirname(settings))
+                text = example
+                if value is not _SHIPPED:
+                    text = ""
+                    if where == "env" and value is not None:
+                        env["CLAGENTIC_GATES"] = value
+                    elif value is not None:
+                        line = "CLAGENTIC_GATES='%s'\n" % value
+                        if where == "global":
+                            text = line
+                        else:
+                            settings = os.path.join(work, ".clagentic", "config")
+                            text = line
+                with open(settings, "w") as f:
+                    f.write(text)
+                gates_sh = os.path.join(REAL_SCRIPTS_DIR, "gates.sh")
+                r = subprocess.run(["sh", "-c", _SHIP, gates_sh], cwd=work, env=env, capture_output=True,
+                                   text=True, timeout=120, stdin=subprocess.DEVNULL)
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, code, out)
+                for part in says:
+                    self.assertIn(part, out)
+                with open(settings) as f:
+                    self.assertEqual(f.read(), text)
+                self.assertEqual(out.count("bleed now runs too"), int(value == _OLD_LINE), out)
+                pushed = _git(work, "ls-remote", "origin", "refs/heads/feature")
+                self.assertEqual(bool(pushed), code == 0, out)
+                db = sqlite3.connect(os.path.join(work, ".clagentic", "lite", "audit.db"))
+                rows = db.execute("SELECT outcome, details FROM gate_runs WHERE gate='ship'").fetchall()
+                db.close()
+                skipped = tuple(g for g in _GATES if "skip %s (not in CLAGENTIC_GATES)" % g in out)
+                if left is None:
+                    self.assertEqual([o for o, _ in rows], ["block"], out)
+                    self.assertIn(" ".join(_GATES), out)
+                    self.assertNotIn("skip ", out)
+                    self.assertNotIn("[gates/bleed]", out)
+                    continue
+                self.assertEqual(skipped, left, out)
+                if left:
+                    names = "left out by CLAGENTIC_GATES: " + " ".join(left)
+                    self.assertIn(names, out)
+                    self.assertNotIn("all blocking gates passed", out)
+                    self.assertIn(names, rows[-1][1])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8015,19 +8015,40 @@ gate_enabled() {
   esac
 }
 
+_ship_gate_list() {  # reads CLAGENTIC_GATES once; non-zero when it cannot be read as meant
+  _gl=${CLAGENTIC_GATES-}; [ -n "$_gl" ] || return 0
+  _gl_at=$(grep -l '^[[:space:]]*\(export \)\{0,1\}CLAGENTIC_GATES=' "$(ds_global_config_path)" "$(ds_repo_root)/.clagentic/config" "$(ds_repo_root)/.env" 2>/dev/null | tail -n 1)  # load order, last wins
+  _gl_at="CLAGENTIC_GATES in ${_gl_at:-the environment}"
+  if [ "$_gl" = "secrets,deps,sast,review,adversarial,merge-gate" ]; then
+    echo "[gates/ship] $_gl_at is the list once shipped as the default: all gates run, so bleed now runs too (it only does something where there is a pattern file)"
+    CLAGENTIC_GATES=""; return 0
+  fi
+  _gl_names='bleed|secrets|deps|sast|review|adversarial|merge-gate'
+  _gl_new=$(printf '%s' "$_gl" | tr '\n' ' ' | sed 's/, */,/g')  # a space after a comma is accepted
+  _gl_w=$(printf '%s\n' "$_gl_new" | tr ',' '\n' | grep -vxE -e "$_gl_names" -e '' | head -n 1)
+  if [ -z "$_gl_w" ] && printf '%s\n' "$_gl_new" | tr ',' '\n' | grep -qxE "$_gl_names"; then CLAGENTIC_GATES=$_gl_new; return 0; fi
+  _gl_hint=$(printf '%s' "$_gl_w" | tr '[:upper:]' '[:lower:]' | tr -s ' \t' ',,' | sed 's/^,//; s/,$//'); _gl_why="'$_gl' names no gate"
+  [ -z "$_gl_w" ] || { _gl_why="'$_gl_w' is not a gate"; printf '%s\n' "$_gl_hint" | tr ',' '\n' | grep -qvxE "$_gl_names" || _gl_why="$_gl_why (did you mean '$_gl_hint'?)"; }
+  _gl_why="$_gl_at: $_gl_why. The gates are $_SHIP_DECLARED_GATES, separated by commas"
+  echo "[gates/ship] $_gl_why. Nothing was run or pushed." 1>&2
+  cmd_log_run ship block "$_gl_why"; return 1
+}
+
 cmd_ship() {
   _gate_check_args ship "" "" "$@" || return 2
-  echo "[gates/ship] running gate sequence (enabled: ${CLAGENTIC_GATES:-all})"
   # Gate attestation manifest (lr-37a9c8): written unconditionally, before
   # any gate runs -- see the module doc comment above _gate_manifest_path
   # for why absence/incompleteness, not a lazily-created file, is what makes
   # a crashed or killed-mid-run ship honestly reportable to every consumer.
   _manifest_init
   _SHIP_DECLARED_GATES="bleed secrets deps sast review adversarial merge-gate"
+  _SHIP_LEFT=""; _ship_gate_list || exit 1
+  echo "[gates/ship] running gate sequence (enabled: ${CLAGENTIC_GATES:-all})"
   # ship_step_skip: print + audit-log a skipped gate. Every gate decision —
   # including the decision to skip — lands in audit.db per AGENTS.md §6.
   ship_step_skip() {
     echo "[gates/ship] skip $1 (not in CLAGENTIC_GATES)"
+    _SHIP_LEFT="${_SHIP_LEFT:-; left out by CLAGENTIC_GATES:} $1"
     cmd_log_run "$1" skip "not in CLAGENTIC_GATES=${CLAGENTIC_GATES:-}"
     _manifest_set_gate "$1" skipped "n/a" "" "" "[]" "" "not in CLAGENTIC_GATES=${CLAGENTIC_GATES:-}"
   }
@@ -8131,7 +8152,7 @@ cmd_ship() {
   fi
 
   _manifest_finalize "$_SHIP_DECLARED_GATES"
-  echo "[gates/ship] all blocking gates passed"
+  if [ -n "$_SHIP_LEFT" ]; then echo "[gates/ship] the gates that ran passed$_SHIP_LEFT"; else echo "[gates/ship] all blocking gates passed"; fi
   # Repo-scoped (lr-da1f28 sweep): a bare `_git rev-parse --abbrev-ref HEAD`
   # would resolve an ancestor repo's branch name when REPO_ROOT is not
   # itself a git repo (see _git_repo_root_is_scoped's doc comment), and
@@ -8145,7 +8166,7 @@ cmd_ship() {
   DEFAULT_BRANCH="${CLAGENTIC_DEFAULT_BRANCH:-main}"
   if [ "$BRANCH" = "$DEFAULT_BRANCH" ] || [ -z "$BRANCH" ]; then
     echo "[gates/ship] on '$BRANCH' — not pushing or opening a PR; create a feature branch first"
-    _cmd_log_run_checked_pass ship "gates green; no push (branch=$BRANCH)"
+    _cmd_log_run_checked_pass ship "gates green$_SHIP_LEFT; no push (branch=$BRANCH)"
     return 0
   fi
 
@@ -8240,7 +8261,7 @@ cmd_ship() {
     echo "[gates/ship] no host adapter available — open a PR manually:"
     echo "  base=$DEFAULT_BRANCH head=$BRANCH remote=$REMOTE"
   fi
-  _cmd_log_run_checked_pass ship "gates green; pushed $BRANCH"
+  _cmd_log_run_checked_pass ship "gates green$_SHIP_LEFT; pushed $BRANCH"
 }
 
 # cmd_pre_push — hook entry point. git's pre-push hook contract delivers

@@ -189,8 +189,8 @@ CLAGENTIC_SUMMARIZER_CHAIN=codex:spark
 
 # ---------- gates ----------
 # Comma-separated list of gates to run on `gates ship`. Omit to run all.
-# Available: secrets,deps,sast,review,adversarial,merge-gate
-CLAGENTIC_GATES=secrets,deps,sast,review,adversarial,merge-gate
+# Available: bleed,secrets,deps,sast,review,adversarial,merge-gate
+# CLAGENTIC_GATES=secrets,deps,sast,review,adversarial,merge-gate
 
 # Severity threshold for blocking on `gates review` findings.
 # Values: low | medium | high | critical
