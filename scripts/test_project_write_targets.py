@@ -1038,6 +1038,41 @@ class TestProjectWriteTargets(unittest.TestCase):
                     self.assertNotIn("TEXT-FROM-THE-PROJECT", out)
                     self.assertIn("git tracks", out)
 
+    def test_a_git_setting_of_a_folder_that_is_not_enrolled_starts_nothing(self):
+        # git starts the command named by core.fsmonitor for a question like ls-files.
+        commands = (["show", "memory"], ["show", "gates"], ["export"], ["recall", "x"],
+                    ["remember", "n"], ["gates", "status"], ["gates", "digest"], ["enroll"])
+        for shape in ("another owner", "unpacked archive"):
+            for argv in commands:
+                with self.subTest(shape, command=" ".join(argv)):
+                    if shape == "another owner" and os.getuid() != 0:
+                        self.skipTest("a second owner can only be made by root")
+                    p = _Project(self)
+                    folder = os.path.join(p.root, "unpacked")
+                    p.init(folder)
+                    state = os.path.join(folder, ".clagentic", "lite")
+                    os.makedirs(state)
+                    for database in ("memory.db", "audit.db"):
+                        con = sqlite3.connect(os.path.join(state, database))
+                        con.executescript(
+                            "create table turns(id integer primary key, ts text, session_id text,"
+                            " branch text, summary text, tags text, source text);"
+                            "create table gate_runs(id integer primary key, ts text, gate text,"
+                            " outcome text, details text, session_id text, branch text);")
+                        con.close()
+                    _git(p.env, folder, "add", "-f", "-A")
+                    _git(p.env, folder, "commit", "-qm", "c")
+                    _git(p.env, folder, "config", "core.fsmonitor",
+                         'touch "$HOME/used-git-setting"; false')
+                    if shape == "another owner":
+                        # No account is made: the files are given to a number.
+                        for base, dirs, files in os.walk(folder):
+                            for name in [base] + [os.path.join(base, n) for n in files]:
+                                os.chown(name, 65534, 65534)
+                    _rc, out = self.program(p, folder, argv)
+                    self.assertFalse(
+                        os.path.exists(os.path.join(p.home, "used-git-setting")), out)
+
     def test_unenroll_when_the_registry_cannot_be_written(self):
         p = _Project(self)
         rc, out = p.run("enroll", p.repo)

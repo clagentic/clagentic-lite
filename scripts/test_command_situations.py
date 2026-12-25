@@ -30,11 +30,15 @@ MORE_COMMANDS = ["show gates", "list", "rotate", "enroll --force", "unenroll"] +
                      "dispositions-lint", "deferrals-lint", "pre-push", "ship")]
 
 NOT_ENROLLED = ["clone", "subfolder", "bare folder", "git folder naming another project",
-                "bare folder with a pointer", "worktree of a clone", "moved and unenrolled"]
+                "bare folder with a pointer", "worktree of a clone", "moved and unenrolled",
+                "repository of another owner", "unpacked archive"]
 ENROLLED = ["enrolled", "enrolled subfolder", "enrolled worktree", "enrolled and moved"]
 # A folder name that git quotes, with a space in it.
 SUB = "d\u00e9p\u00f4t a"
 
+# A folder that came with its own .git can name a program in its settings. These
+# commands ask git for the changes, and git then starts that program by itself.
+GIT_OWN = {"gates secrets", "gates review"}
 # The text a database of the project holds.
 AUTHOR = "TEXT-FROM-THE-PROJECT"
 # The stand-in client runs the hook of the folder unless it is told to read no
@@ -106,7 +110,9 @@ class _Situation:
         _write(os.path.join(self.home, ".config", "clagentic", "lite", "config"), "".join(
             "CLAGENTIC_%s_CMD=claude\n" % role for role in
             ("BUILDER", "REVIEWER", "AUDITOR", "GATE", "SUMMARIZER")))
+        self.given_away = False
         self.start = self._build(name, PLANT[kind])
+        self.given_away = name == "repository of another owner"
         # The folders whose databases and report a command here could touch.
         self.folders = [self.start]
         if name == "subfolder":
@@ -148,6 +154,12 @@ class _Situation:
         return ["x/" + name for name in
                 ["HEAD", "config", "refs/keep", "objects/keep"] + plant(folder)]
 
+    def _give_away(self):
+        # No account is made: the files are given to a number.
+        for base, _dirs, files in os.walk(self.start):
+            for path in [base] + [os.path.join(base, n) for n in files]:
+                os.chown(path, 65534, 65534, follow_symlinks=False)
+
     def _build(self, name, plant):
         other = self.init(os.path.join(self.work, "other"))
         _write(os.path.join(other, "a"), "a\n")
@@ -169,7 +181,10 @@ class _Situation:
             self.git(project, "worktree", "add", "-q", tree, "-b", "side")
             return tree
 
-        if name == "clone":
+        if name in ("repository of another owner", "unpacked archive"):
+            start = self.init(project)
+            self.commit(start, plant(start))
+        elif name == "clone":
             start = clone(plant(source))
         elif name == "subfolder":
             start = os.path.join(clone(plant(source) + [
@@ -216,12 +231,16 @@ class _Situation:
             top = os.path.dirname(start) if name == "subfolder" else start
             _write(os.path.join(top, "new.txt"), "new\n")
             self.git(top, "add", "new.txt")
+        if name in ("repository of another owner", "unpacked archive"):
+            self.git(start, "config", "core.fsmonitor", 'touch "$HOME/used-git-setting"; false')
         return start
 
     def restore(self):
         for part, target in (("home", self.home), ("work", self.work)):
             shutil.rmtree(target)
             shutil.copytree(os.path.join(self.template, part), target, symlinks=True)
+        if self.given_away:
+            self._give_away()
 
     def databases(self):
         found = {}
@@ -277,7 +296,8 @@ class TestCommandSituations(unittest.TestCase):
         cls.commands = list(COMMANDS)
         if os.environ.get("CLAGENTIC_TEST_ALL_COMMANDS"):
             cls.commands += MORE_COMMANDS
-        rows = [(name, kind) for kind in PLANT for name in NOT_ENROLLED]
+        rows = [(name, kind) for kind in PLANT for name in NOT_ENROLLED
+                if name != "repository of another owner" or os.getuid() == 0]
         rows += [(name, "settings") for name in ENROLLED]
 
         def measure(row):
@@ -299,7 +319,14 @@ class TestCommandSituations(unittest.TestCase):
         for kind in PLANT:
             for name in NOT_ENROLLED:
                 with self.subTest(name, kind=kind):
-                    found = {c: sorted(s) for c, s in self.taken[(name, kind)].items() if s}
+                    if (name, kind) not in self.taken:
+                        self.skipTest("a second owner can only be made by root")
+                    found = {}
+                    for command, seen in self.taken[(name, kind)].items():
+                        if name == "unpacked archive" and command in GIT_OWN:
+                            seen = seen - {"git-setting"}
+                        if seen:
+                            found[command] = sorted(seen)
                     self.assertEqual(found, {})
 
     def test_an_enrolled_project_keeps_its_settings(self):
