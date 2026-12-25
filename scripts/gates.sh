@@ -2278,13 +2278,16 @@ cmd_bleed() {
     # lr-da1f28 sweep: was a bare `git -C "$REPO_ROOT" ls-files`, bypassing
     # `_git` (and its scoping) for no documented reason — this is the same
     # file-set the rest of cmd_bleed already resolves via `_git`.
-    _BLEED_FILES=$(_bleed_names ls-files) || { _bleed_stop "$_BLEED_FILES"; return 1; }
+    _BLEED_FILES=$(_bleed_names ls-files) || { _git rev-parse --git-dir >/dev/null 2>&1 || _BLEED_FILES="the project folder is not a git repository"; _bleed_stop "$_BLEED_FILES"; return 1; }
     echo "[gates/bleed] full-tree scan ($_BLEED_SCOPE_REASON)" 1>&2
   else
     if [ -n "$_BLEED_STAGED" ]; then
       _BLEED_FILES="$_BLEED_STAGED"
       _BLEED_SCOPE_REASON="staged diff"
     else
+      _brc=0; _git diff --cached --quiet 2>/dev/null || _brc=$? # 1: only deletions are staged
+      [ "$_brc" -le 1 ] || { _bleed_stop "git cannot list the files"; return 1; }
+      [ "$_brc" = 0 ] || { rm -f "$_BLEED_TMP"; echo "[gates/bleed] nothing to read: only deletions are staged"; _cmd_log_run_checked_pass bleed "nothing to read: only deletions are staged"; return 0; }
       _BLEED_CURRENT_BRANCH=$(_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
       if [ -n "$_BLEED_CURRENT_BRANCH" ] && [ "$_BLEED_CURRENT_BRANCH" != "HEAD" ] && [ "$_BLEED_CURRENT_BRANCH" != "$_BLEED_DEFAULT_BRANCH" ]; then
         # FRESHNESS IS A PRECONDITION, NOT AN ASSUMPTION (BOBBIE, lr-caebc5

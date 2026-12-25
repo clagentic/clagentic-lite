@@ -1573,7 +1573,7 @@ Every `gates.sh` subcommand rejects an argument it does not accept: an unknown o
 |---|---|
 | **Fires** | `scripts/gates.sh bleed`; part of `gates ship`'s blocking sequence |
 | **Tool** | `grep -qIf` for each file of a change-scoped file set, using a repo- or user-supplied pattern file |
-| **Blocks?** | Yes, on any pattern match, and whenever a listed file was not read: git cannot list the files, a file name holds a line break, a file in the staged or branch list is missing or unreadable, `grep` fails, or the pattern file is unreadable. Opt-in: skips non-blocking when no pattern file is configured. |
+| **Blocks?** | Yes, on any pattern match, and whenever a listed file was not read: git cannot list the files, a file name holds a line break, a file in the staged or branch list is missing or unreadable, `grep` fails, or the pattern file is unreadable. A project folder that is not a git repository blocks too. Opt-in: skips non-blocking when no pattern file is configured. |
 | **Pattern file** | `.clagentic/bleed-patterns` (repo-level, checked first) or `~/.config/clagentic/lite/bleed-patterns` (global; migrated off the shared brand root `~/.config/clagentic/bleed-patterns` by the same migrate-and-warn mechanism as the osv-ignore and semgrep-exclude ladders, lr-73fa40). BRE, one pattern per line; `#` comments and blank lines ignored. |
 | **Exclusions** | `.clagentic-bleed-ignore` (repo root, one path-substring per line, matched against the real file name; a line in git's quoted form such as `"caf\303\251.txt"` does not match); `.git/` and `.clagentic/` are always excluded. |
 | **Full-scan escape hatch** | `scripts/gates.sh bleed --full-scan`, or automatic whenever a change-scoped resolution can't be established (see below). |
@@ -1581,7 +1581,7 @@ Every `gates.sh` subcommand rejects an argument it does not accept: an unknown o
 
 **Scoping (lr-caebc5).** This gate used to run `git ls-files` against the whole repo on every invocation — every tracked file, every run, with no relation to what changed. The three sibling gates already scope to the change under review (secrets: staged diff or branch history, above; SAST: merge-base baseline, above; merge-gate: staged diff or branch diff, below) — bleed was the outlier. It now follows this fallback ladder:
 
-1. Staged files (`git diff --cached --name-only`), when the index is non-empty.
+1. Staged files (`git diff --cached --name-only`), when the index is non-empty. When only deletions are staged there is nothing to read: the gate passes and does not widen to the branch or the full tree.
 2. Otherwise, the current branch's diff against `origin/${CLAGENTIC_DEFAULT_BRANCH}` (default `main`), when a usable branch baseline exists (not detached HEAD, not on the default branch itself) **and** that ref can be shown to be provably current (see "Branch-diff freshness" below).
 3. Otherwise (fresh repo, no staged changes, no usable branch baseline, or a branch baseline that could not be verified current), full tree — this is the fallback path, not the default.
 

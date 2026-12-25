@@ -429,17 +429,28 @@ def _staged_but_gone(work, word):
     os.remove(os.path.join(work, "a_plain"))
 
 
+def _committed_on_the_branch(work, word):
+    _git(work, "checkout", "-q", "-b", "feature")
+    _stage(work, "a_plain", word)
+    _git(work, "commit", "-q", "-m", "branch")
+
+
+def _no_git(work, word):
+    _put(work, "a_plain", word)
+    shutil.rmtree(os.path.join(work, ".git"))
+
+
 def _listing_fails(pattern):
     def setup(work, word):
         # Only the call shape of the gate fails; the other callers of ls-files go on.
         if "HEAD" in pattern:
             _git(work, "checkout", "-q", "-b", "feature")
             _commit(work, "a_plain")
-        elif "cached" in pattern:
+        elif pattern == '"diff --cached "*':
             _stage(work, "a_plain", word)
         bin_dir = os.path.join(os.path.dirname(work), "bin")
         os.makedirs(bin_dir)
-        _put(bin_dir, "git", '#!/bin/sh\ncase "$3 $4" in %s) exit 128 ;; esac\nexec %s "$@"\n' % (pattern, shutil.which("git")))
+        _put(bin_dir, "git", '#!/bin/sh\ncase "$3 $4 $5" in %s) exit 128 ;; esac\nexec %s "$@"\n' % (pattern, shutil.which("git")))
         os.chmod(os.path.join(bin_dir, "git"), stat.S_IRWXU)
     return setup
 
@@ -448,17 +459,23 @@ def _listing_fails(pattern):
 _STATES = [
     (label + (" with word" if word else ""), setup, word, int(word), "block" if word else "pass",
      "a_plain" if word else "")
-    for label, setup in (("only a deletion", _only_deletion), ("last is a deletion", _last_is_deletion),
+    for label, setup in (("last is a deletion", _last_is_deletion),
                          ("last is a dangling link", _last_is_dangling_link),
                          ("submodule entry", _submodule_entry))
     for word in (False, True)
 ] + [
+    ("only a deletion", _only_deletion, False, 0, "pass", "only deletions are staged"),
+    ("only a deletion with word", _only_deletion, True, 0, "pass", "only deletions are staged"),
+    ("word committed on the branch", _committed_on_the_branch, True, 1, "block", "a_plain"),
+    ("folder without git", _no_git, True, 1, "block", "not a git repository"),
+    ("cannot tell if anything is staged", _listing_fails('"diff --cached --quiet"'), False, 1, "block",
+     "cannot list"),
     ("line break in a name", _line_break_name, False, 1, "block", "line break"),
     ("line break in a name with word", _line_break_name, True, 1, "block", "line break"),
     ("accented name alone", _accented_name_alone, False, 0, "pass", ""),
     ("staged but gone", _staged_but_gone, False, 1, "block", "a_plain"),
-    ("staged list fails", _listing_fails('"diff --cached"'), False, 1, "block", "cannot list"),
-    ("branch list fails", _listing_fails('"diff "*...HEAD'), False, 1, "block", "cannot list"),
+    ("staged list fails", _listing_fails('"diff --cached "*'), False, 1, "block", "cannot list"),
+    ("branch list fails", _listing_fails('"diff "*...HEAD*'), False, 1, "block", "cannot list"),
     ("full list fails", _listing_fails('"ls-files "*'), False, 1, "block", "cannot list"),
 ]
 
@@ -495,12 +512,13 @@ class TestBleedReadsEveryListedFile(unittest.TestCase):
                                     bin_dir if os.path.isdir(bin_dir) else None)
         db = sqlite3.connect(os.path.join(work, ".clagentic", "lite", "audit.db"))
         try:
-            row = db.execute("SELECT outcome FROM gate_runs WHERE gate='bleed' "
+            row = db.execute("SELECT outcome, details FROM gate_runs WHERE gate='bleed' "
                              "ORDER BY id DESC LIMIT 1").fetchone()
         except sqlite3.OperationalError:
             row = None
         finally:
             db.close()
+        result.row_text = row[1] if row else ""
         return result, row and row[0]
 
     def test_odd_names(self):
@@ -531,7 +549,7 @@ class TestBleedReadsEveryListedFile(unittest.TestCase):
                     result, row = self._gate(work, home, mode)
                     self.assertEqual((result.returncode, row), (code, outcome),
                                      result.stdout + result.stderr)
-                    self.assertIn(says, result.stderr)
+                    self.assertIn(says, result.stderr + result.row_text)
 
     def test_ignore_line_is_the_real_name(self):
         work, home = self._repo()
