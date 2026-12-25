@@ -4,7 +4,7 @@ import json
 import os
 import re
 
-from .fileio import dumps, write_file_atomic
+from .fileio import dumps, write_file_atomic, resolves_inside
 from .gitstate import worktree_reader
 from .globs import compile_glob, glob_match_compiled
 from .infer import infer_markers
@@ -138,11 +138,9 @@ def write_profile(root, document):
     somewhere else."""
     target = os.path.join(root, PROFILE_REL)
     directory = os.path.dirname(target)
-    real_root = os.path.realpath(root)
-    real_dir = os.path.realpath(directory)
     # Checked before makedirs: creating the directory through a symlink that
     # leaves the repository would already be a write outside it.
-    if real_dir != real_root and not real_dir.startswith(real_root + os.sep):
+    if not resolves_inside(root, directory):
         raise ValueError("%s resolves outside the repository; not written" % os.path.dirname(PROFILE_REL))
     os.makedirs(directory, exist_ok=True)
     write_file_atomic(target, dumps(document, indent=2) + "\n")

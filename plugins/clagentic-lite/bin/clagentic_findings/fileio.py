@@ -39,6 +39,13 @@ def load_json_file(path):
         return json.loads(handle.read().decode("utf-8"))
 
 
+def resolves_inside(root, path):
+    """True when PATH, with links resolved, is ROOT or lies below it."""
+    real_root = os.path.realpath(root)
+    real = os.path.realpath(path)
+    return real == real_root or real.startswith(real_root + os.sep)
+
+
 def write_file_atomic(path, text):
     """Replace PATH with TEXT without ever exposing a half-written file."""
     directory = os.path.dirname(os.path.abspath(path))

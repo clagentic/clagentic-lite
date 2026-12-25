@@ -9,7 +9,7 @@ accumulation works in a repository that was never enrolled.
 import os
 
 from .errors import InputRefused, StateError
-from .fileio import dumps, load_json_file, write_file_atomic
+from .fileio import dumps, load_json_file, resolves_inside, write_file_atomic
 from .rubric import UNKNOWN_FACT, apply_rubric, merge_facts
 from .unify import SOURCES
 
@@ -63,10 +63,15 @@ class StateLock(object):
     sibling lock file (the state itself is replaced by rename)."""
 
     def __init__(self, root):
+        self.root = root
         self.path = state_file(root) + ".lock"
         self.handle = None
 
     def __enter__(self):
+        # Checked before anything is created or opened.
+        for path in (state_file(self.root), self.path):
+            if not resolves_inside(self.root, path):
+                raise StateError("%s resolves outside the repository; not written" % path)
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         # A run that cannot take the lock must not go on: a concurrent
         # read-modify-write would then lose accumulated findings, and a lost
