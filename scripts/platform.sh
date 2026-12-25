@@ -2139,10 +2139,11 @@ ds_shared_target() {
   _dst_g=$(git -C "$1" rev-parse --git-dir 2>/dev/null) || _dst_g=".git"
   case "$_dst_g" in /*) : ;; *) _dst_g="$1/$_dst_g" ;; esac
   _dst_g=$(cd -P "$_dst_g" 2>/dev/null && pwd -P) || _dst_g="$1/.git"
+  _dst_r=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
   if [ -n "$_dst_t" ] && [ ! -L "$_dst_t" ] && [ -f "$_dst_t" ]; then
     case "$_dst_t" in
       "$_dst_g"/*|*/.git/*) : ;;
-      "$1"/*) printf '%s\n' "$_dst_t"; return 0 ;;
+      "$_dst_r"/*) printf '%s\n' "$_dst_t"; return 0 ;;
     esac
   fi
   ds_target_msg "$2 is a link that does not lead to a file of this project; it is not written. Replace it with a real file, then run the command again"
@@ -2178,16 +2179,49 @@ ds_write_file() (
   cat > "$_dwf_t" && mv -f "$_dwf_t" "$_dwf_n"
 )
 
-# ds_write_own BASE PATH [MODE] / ds_write_shared ROOT FILE — content on stdin.
+# ds_below_resolved BASE PATH — PATH with BASE resolved, so a link in a folder
+# above the project does not matter. A PATH not below BASE is printed as given.
+ds_below_resolved() {
+  _dbr_b=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  case "$2" in
+    "$1"/*) printf '%s/%s\n' "${_dbr_b%/}" "${2#"$1"/}" ;;
+    *) printf '%s\n' "$2" ;;
+  esac
+}
+
+# ds_write_own BASE PATH [MODE] / ds_write_shared ROOT FILE — the input is a
+# complete file, never a pipe: a writer cannot see that its producer failed.
 ds_write_own() {
   ds_own_path "$1" "$2" || return 1
-  ds_write_file "$2" "${3:-}"
+  _dwo_p=$(ds_below_resolved "$1" "$2") || return 1
+  ds_write_file "$_dwo_p" "${3:-}"
 }
 
 ds_write_shared() {
   _dws_t=$(ds_shared_target "$1" "$2") || return 1
+  _dws_t=$(ds_below_resolved "$1" "$_dws_t") || return 1
   ds_write_file "$_dws_t"
 }
+
+# ds_write_from own|shared BASE PATH MODE COMMAND [ARG...] — runs COMMAND into a
+# private temporary file and writes PATH from it only when COMMAND succeeded.
+# set -e does not reach COMMAND: it reports every failure in its own status.
+ds_write_from() (
+  _dwx_kind="$1"; _dwx_base="$2"; _dwx_path="$3"; _dwx_mode="$4"; shift 4
+  _dwx_t=$(mktemp "${TMPDIR:-/tmp}/clagentic-new.XXXXXX") \
+    || { ds_target_msg "no temporary file; $_dwx_path is left as it was"; exit 1; }
+  trap 'rm -f "$_dwx_t"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if ! "$@" > "$_dwx_t"; then
+    ds_target_msg "the new content of $_dwx_path could not be produced; it is left as it was"
+    exit 1
+  fi
+  if [ "$_dwx_kind" = "shared" ]; then
+    ds_write_shared "$_dwx_base" "$_dwx_path" < "$_dwx_t"
+  else
+    ds_write_own "$_dwx_base" "$_dwx_path" "$_dwx_mode" < "$_dwx_t"
+  fi
+)
 
 ds_mkdir_own() {
   ds_own_path "$1" "$2" || return 1
@@ -2266,9 +2300,20 @@ ds_git_dirs() {
   return 0
 }
 
-# ds_state_folder_check ROOT — .clagentic is not a link and holds none.
+# ds_state_folder_link ROOT — prints the first link among .clagentic,
+# .clagentic/lite and what lies below lite. The other entries of .clagentic are
+# the person's own and are only read.
+ds_state_folder_link() {
+  if [ -L "$1/.clagentic" ]; then
+    printf '%s\n' "$1/.clagentic"
+  else
+    find "$1/.clagentic/lite" -type l 2>/dev/null | head -n 1
+  fi
+}
+
+# ds_state_folder_check ROOT — no such link, or a refusal that says the way out.
 ds_state_folder_check() {
-  _dsf_l=$(find "$1/.clagentic" -type l 2>/dev/null | head -n 1)
+  _dsf_l=$(ds_state_folder_link "$1")
   [ -z "$_dsf_l" ] && return 0
   ds_target_msg "$_dsf_l is a link; clagentic-lite does not write through it, and commits and pushes here are refused until it is gone. Remove the link, then run: clagentic-lite enroll --force '$1'"
   return 1

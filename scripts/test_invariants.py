@@ -1561,7 +1561,30 @@ def _find_direct_project_writes(lines):
             if not line.lstrip().startswith("#") and _DIRECT_PROJECT_WRITE.search(line)]
 
 
+# A writer cannot see that the command feeding it failed, so nothing is piped
+# into one.
+_PIPE_INTO_WRITER = re.compile(
+    r'(?<!\|)\|(?!\|)(?:\s|\\\n)*ds_write_(?:own|shared|file)\b'
+)
+
+
+def _find_pipes_into_a_writer(text):
+    code = "\n".join(l for l in text.split("\n") if not l.lstrip().startswith("#"))
+    return _PIPE_INTO_WRITER.findall(code)
+
+
 class TestProjectWritesGoThroughThePrimitive(unittest.TestCase):
+    def test_no_pipe_into_a_writer(self):
+        for rel in ("bin/clagentic-lite", "scripts/platform.sh"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                self.assertEqual(_find_pipes_into_a_writer(f.read()), [])
+        for bad in ('cat x | ds_write_own "$b" "$p"',
+                    'render \\\n  | ds_write_shared "$b" "$p"',
+                    '{ a; b; } |\n    ds_write_file "$p"'):
+            self.assertEqual(len(_find_pipes_into_a_writer(bad)), 1, bad)
+        for good in ('ds_write_own "$b" "$p" < "$t"', 'a || ds_write_own "$b" "$p" < "$t"'):
+            self.assertEqual(_find_pipes_into_a_writer(good), [], good)
+
     def test_no_direct_project_write_in_the_cli(self):
         with open(os.path.join(TOOL_HOME, "bin", "clagentic-lite")) as f:
             self.assertEqual(_find_direct_project_writes(f.readlines()), [])
