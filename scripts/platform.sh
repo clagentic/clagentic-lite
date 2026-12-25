@@ -2385,8 +2385,10 @@ ds_claude_setting_flags() {
 
 ds_may_open_databases() { ds_enrolled "$1" || ds_databases_check "$1"; }
 
-# ds_git_ls_files DIR ARG... — starts no program and fetches nothing.
-ds_git_ls_files() { _dgl_d="$1"; shift; GIT_ALLOW_PROTOCOL= git -C "$_dgl_d" -c core.fsmonitor=false ls-files "$@"; }
+# ds_git_ls_files DIR ARG... — ls-files with core.fsmonitor off. A git that knows
+# GIT_NO_LAZY_FETCH starts no fetch; an older git is refused every transport and
+# is given no bundle.
+ds_git_ls_files() { _dgl_d="$1"; shift; GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=_ git -C "$_dgl_d" -c core.fsmonitor=false -c fetch.bundleURI= ls-files "$@"; }
 
 # ds_databases_check ROOT — false, saying why, when a database of ROOT came with
 # the repository: one with a side file beside it, or one that git tracks.

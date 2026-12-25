@@ -1073,45 +1073,78 @@ class TestProjectWriteTargets(unittest.TestCase):
                     self.assertFalse(
                         os.path.exists(os.path.join(p.home, "used-git-setting")), out)
 
+    def missing_object_project(self, form, settings, mark):
+        """A folder that is not enrolled, whose index names an object that is gone."""
+        p = _Project(self)
+        folder = os.path.join(p.root, "unpacked")
+        p.init(folder)
+        _write(os.path.join(folder, "d", "e", "f"), "x\n")
+        _write(os.path.join(folder, "k", "g"), "y\n")
+        _git(p.env, folder, "add", "d/e/f", "k/g")
+        _git(p.env, folder, "commit", "-qm", "c")
+        try:
+            _git(p.env, folder, "sparse-checkout", "init", "--cone", "--sparse-index")
+            _git(p.env, folder, "sparse-checkout", "set", "k")
+        except subprocess.CalledProcessError:
+            self.skipTest("this git has no sparse index")
+        if "040000" not in _git(p.env, folder, "ls-files", "--sparse", "-s"):
+            self.skipTest("this git has no sparse index")
+        tree = _git(p.env, folder, "rev-parse", "HEAD:d")
+        if form == "bundle":
+            _git(p.env, folder, "bundle", "create", "b.bundle", "main")
+            hook = os.path.join(folder, ".git", "hooks", "reference-transaction")
+            _write(hook, "#!/bin/sh\n%s\n" % mark)
+            os.chmod(hook, 0o755)
+        os.remove(os.path.join(folder, ".git", "objects", tree[:2], tree[2:]))
+        for key, value in (("core.repositoryformatversion", "1"),
+                           ("extensions.partialClone", "origin"),
+                           ("remote.origin.promisor", "true"), *settings):
+            _git(p.env, folder, "config", key, value or folder)
+        state = os.path.join(folder, ".clagentic", "lite")
+        os.makedirs(state)
+        con = sqlite3.connect(os.path.join(state, "memory.db"))
+        con.execute("create table turns(id integer primary key, ts text, session_id"
+                    " text, branch text, summary text, tags text, source text)")
+        con.close()
+        # The fixture works: git asked plainly runs the marker. In a
+        # copy, because what it fetches would fill the gap.
+        used = os.path.join(p.home, "used-remote")
+        copy = os.path.join(p.root, "control")
+        shutil.copytree(folder, copy, symlinks=True)
+        subprocess.run([os.path.join(self.bin, "git"), "-C", copy, "-c", "core.fsmonitor=false",
+                        "ls-files", "-s"], env=p.env, capture_output=True, timeout=60)
+        self.assertTrue(os.path.exists(used), "the fixture runs nothing")
+        os.remove(used)
+        return p, folder
+
     def test_a_missing_object_is_not_fetched_for_a_folder_that_is_not_enrolled(self):
         # An index with a folder entry whose object is gone makes git ask a remote
         # for it, and the folder's settings say which program does the asking.
         mark = 'touch "$HOME/used-remote"; false'
-        for form, settings in (("ssh", (("remote.origin.url", "ssh://host.invalid/x"),
-                                        ("core.sshCommand", mark))),
-                               ("local", (("remote.origin.url", None),
-                                          ("remote.origin.uploadpack", mark)))):
+        # As a git that does not know the variable would behave.
+        older = [("git", 'unset GIT_NO_LAZY_FETCH; echo "$*" >> "$HOME/older"\n'
+                         'exec "%s" "$@"\n' % os.path.join(self.bin, "git"))]
+        forms = (("ssh", (("remote.origin.url", "ssh://host.invalid/x"),
+                          ("core.sshCommand", mark))),
+                 ("local", (("remote.origin.url", None), ("remote.origin.uploadpack", mark))),
+                 ("bundle", (("remote.origin.url", "ssh://host.invalid/x"),
+                             ("fetch.bundleURI", "b.bundle"))),
+                 ("empty name", (("remote.origin.url", "::x"), ("alias.remote-", "!" + mark))))
+        for form, settings in forms:
             for argv in (["show", "memory"], ["recall", "x"], ["remember", "n"],
                          ["gates", "status"], ["enroll"]):
-                with self.subTest(form, command=" ".join(argv)):
-                    p = _Project(self)
-                    folder = os.path.join(p.root, "unpacked")
-                    p.init(folder)
-                    _write(os.path.join(folder, "d", "e", "f"), "x\n")
-                    _write(os.path.join(folder, "k", "g"), "y\n")
-                    _git(p.env, folder, "add", "d/e/f", "k/g")
-                    _git(p.env, folder, "commit", "-qm", "c")
-                    try:
-                        _git(p.env, folder, "sparse-checkout", "init", "--cone", "--sparse-index")
-                        _git(p.env, folder, "sparse-checkout", "set", "k")
-                    except subprocess.CalledProcessError:
-                        self.skipTest("this git has no sparse index")
-                    if "040000" not in _git(p.env, folder, "ls-files", "--sparse", "-s"):
-                        self.skipTest("this git has no sparse index")
-                    tree = _git(p.env, folder, "rev-parse", "HEAD:d")
-                    os.remove(os.path.join(folder, ".git", "objects", tree[:2], tree[2:]))
-                    for key, value in (("core.repositoryformatversion", "1"),
-                                       ("extensions.partialClone", "origin"),
-                                       ("remote.origin.promisor", "true"), *settings):
-                        _git(p.env, folder, "config", key, value or folder)
-                    state = os.path.join(folder, ".clagentic", "lite")
-                    os.makedirs(state)
-                    con = sqlite3.connect(os.path.join(state, "memory.db"))
-                    con.execute("create table turns(id integer primary key, ts text, session_id"
-                                " text, branch text, summary text, tags text, source text)")
-                    con.close()
-                    _rc, out = self.program(p, folder, argv)
-                    self.assertFalse(os.path.exists(os.path.join(p.home, "used-remote")), out)
+                codes = []
+                for stubs in ((), older):
+                    with self.subTest(form, command=" ".join(argv), older=bool(stubs)):
+                        p, folder = self.missing_object_project(form, settings, mark)
+                        rc, out = self.program(p, folder, argv, stubs)
+                        codes.append(rc)
+                        self.assertFalse(os.path.exists(os.path.join(p.home, "used-remote")), out)
+                        if stubs:
+                            with open(os.path.join(p.home, "older")) as f:
+                                self.assertIn("ls-files", f.read(), out)
+                with self.subTest(form, command=" ".join(argv), codes=codes):
+                    self.assertEqual(len(set(codes)), 1, codes)
 
     def test_the_limit_on_fetching_stays_at_that_one_question(self):
         p = _Project(self)
@@ -1127,7 +1160,9 @@ class TestProjectWriteTargets(unittest.TestCase):
         _git(p.env, other, "commit", "-q", "--allow-empty", "-m", "more")
         _git(p.env, other, "push", "-q", "origin", "main")
         _git(p.env, p.repo, "checkout", "-q", "-b", "side")
-        record = ('if [ "${GIT_ALLOW_PROTOCOL+set}" ]; then echo "$*" >> "$HOME/limited"; fi\n'
+        record = ('if [ "${GIT_ALLOW_PROTOCOL+set}${GIT_NO_LAZY_FETCH+set}" ] ||\n'
+                  '   echo "$* ${GIT_CONFIG_PARAMETERS:-}" | grep -qi bundleuri\n'
+                  'then echo "$*" >> "$HOME/limited"; fi\n'
                   'exec "%s" "$@"\n' % os.path.join(self.bin, "git"))
         rc, out = self.program(p, p.repo, ["gates", "bleed"], [("git", record)])
         self.assertEqual(rc, 0, out)

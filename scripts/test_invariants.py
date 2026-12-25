@@ -1604,8 +1604,9 @@ class TestProjectWritesGoThroughThePrimitive(unittest.TestCase):
                     rest = line.replace("ds_git_ls_files", "")
                     if line.lstrip().startswith("#") or not re.search(r"\bls-files\b", rest):
                         continue
-                    self.assertIn("GIT_ALLOW_PROTOCOL= ", line)
-                    self.assertIn("-c core.fsmonitor=false", line)
+                    for part in ("GIT_NO_LAZY_FETCH=1 ", "GIT_ALLOW_PROTOCOL=_ ",
+                                 "-c core.fsmonitor=false", "-c fetch.bundleURI= "):
+                        self.assertIn(part, line)
 
     def test_inline_python_is_isolated(self):
         bare = re.compile(r"(?m)^[^#\n]*\bpython3[\"']? +(?:-c|-(?=\s|$))")
