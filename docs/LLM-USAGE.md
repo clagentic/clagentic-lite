@@ -374,9 +374,8 @@ clagentic-lite doctor              # re-run any time something seems off
 clagentic-lite list                # enrolled repos + last-gate-run status
 ```
 
-`gates review` and `gates ship` require a **staged** diff (`git add`) to have
-anything to review — an empty `git diff --cached` means the Reviewer has
-nothing to say, which is correct behavior, not a bug.
+`gates review` reads the staged diff, or the branch diff when nothing is staged.
+`gates ship` on a feature branch refuses staged changes: commit (or unstage) first.
 
 ---
 
