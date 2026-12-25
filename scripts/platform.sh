@@ -2398,8 +2398,9 @@ ds_databases_check() {
   done
   # Asked without case, since some file systems open another spelling. A
   # submodule at either folder holds its files in another repository.
-  # git is asked in the folder itself, naming the git folder found at or above it,
-  # so that its answer holds no folder name. A git folder is never asked from.
+  # git is asked from the folder with the .git entry, never from a git folder. It
+  # is not told where the git folder is, so that its check of the owner stays, and
+  # it starts no program for this question. Zero bytes end its answers.
   _dbc_r=$(cd -P "$1" 2>/dev/null && pwd -P && echo x) || return "$_dbc_bad"
   _dbc_r="${_dbc_r%??}"
   _dbc_g="$_dbc_r"
@@ -2407,14 +2408,17 @@ ds_databases_check() {
     [ -n "$_dbc_g" ] || return "$_dbc_bad"
     _dbc_g="${_dbc_g%/*}"
   done
-  case "$_dbc_g" in *'
-'*) ds_target_msg "cannot read the git index of $1"; return 1 ;; esac
-  _dbc_ls=$(ds_git_env_scrub; cd "$_dbc_r" && git --git-dir="$_dbc_g/.git" --work-tree="$_dbc_g" ls-files -s -- ':(icase).clagentic' 2>/dev/null) \
-    || { ds_target_msg "cannot read the git index of $1"; return 1; }
+  _dbc_b="${_dbc_r#"$_dbc_g"}"; _dbc_b="${_dbc_b#/}"
+  _dbc_z=$(mktemp "${TMPDIR:-/tmp}/clagentic-index.XXXXXX") || { ds_target_msg "no temporary file"; return 1; }
+  # A newline inside a name becomes a space, then each zero byte a newline.
+  _dbc_ls=$(ds_git_env_scrub; git -C "${_dbc_g:-/}" -c core.fsmonitor=false ls-files -s -z -- \
+      ":(icase,literal)${_dbc_b:+$_dbc_b/}.clagentic" 2>/dev/null >"$_dbc_z" && tr '\n\0' ' \n' < "$_dbc_z") \
+    || { rm -f "$_dbc_z"; ds_target_msg "cannot read the git index of $1"; return 1; }
+  rm -f "$_dbc_z"
   _dbc_t=$(printf '%s\n' "$_dbc_ls" | awk -F '\t' '
-    { p = tolower($2) }
-    p ~ /^\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $2 }
-    /^160000 / && (p == ".clagentic" || p == ".clagentic/lite") { print $2 }') || return 1
+    { p = tolower($NF) }
+    p ~ /(^|\/)\.clagentic\/lite\/(memory|audit)\.db(-journal|-wal|-shm)?$/ { print $NF }
+    /^160000 / && p ~ /(^|\/)\.clagentic(\/lite)?$/ { print $NF }') || return 1
   if [ -n "$_dbc_t" ]; then
     ds_target_msg "git tracks $(printf '%s' "$_dbc_t" | tr '\n' ' ') in $1. Lite keeps its databases local, and does not open databases that come with a repository. Remove them from the project (git rm, commit), then run the command again; keep a copy first if the databases are in use"
     _dbc_bad=1
