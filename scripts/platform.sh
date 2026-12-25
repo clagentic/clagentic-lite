@@ -2351,7 +2351,8 @@ ds_deregister() {
   [ -f "$DS_REGISTRY" ] || return 0
   while IFS= read -r _drg_l; do
     if [ "$_drg_l" = "$1" ] || [ "$(cd -P "$_drg_l" 2>/dev/null && pwd -P)" = "$1" ]; then
-      printf '[clagentic-lite] removed from the registry: %s\n' "$_drg_l" 1>&2
+      # Said only for a line kept under another path, which an older version left.
+      [ "$_drg_l" = "$1" ] || printf '[clagentic-lite] removed from the registry: %s\n' "$_drg_l" 1>&2
     else
       printf '%s\n' "$_drg_l" || return 1
     fi
