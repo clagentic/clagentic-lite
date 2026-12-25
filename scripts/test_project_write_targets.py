@@ -109,6 +109,19 @@ class _Project:
             text=True, timeout=120, stdin=subprocess.DEVNULL)
         return proc.returncode, proc.stdout + proc.stderr
 
+    def path_with_failing(self, tool, suffix):
+        """A PATH on which TOOL fails for an argument ending in SUFFIX."""
+        folder = tempfile.mkdtemp(prefix="stub-", dir=self.root)
+        stub = os.path.join(folder, tool)
+        _write(stub, '#!/bin/sh\nfor a in "$@"; do case "$a" in *"%s") exit 1 ;; esac; done\n'
+                     'exec "%s" "$@"\n' % (suffix, os.path.join(self.case.bin, tool)))
+        os.chmod(stub, 0o755)
+        return folder + os.pathsep + self.case.bin
+
+    def read(self, name):
+        with open(os.path.join(self.repo, name), "rb") as f:
+            return f.read()
+
     def registry(self):
         found = []
         for base, _dirs, files in os.walk(self.home):
@@ -238,6 +251,25 @@ def _commondir_inside(p):
     return "commondir", {"CLAGENTIC_IGNORE_TARGET": "exclude"}
 
 
+def _own_text(p):
+    with open(os.path.join(p.repo, "CLAUDE.md"), "a") as f:
+        f.write("own text\n")
+
+
+def _own_ignore(p):
+    _write(os.path.join(p.repo, ".gitignore"), "build/\n")
+
+
+# (file that must keep its bytes, preparation, failing tool, argument, verb)
+FAILING_SOURCE = [
+    ("CLAUDE.md", _own_text, "tail", "/CLAUDE.md", ["update", "--restamp"]),
+    (".clagentic/lite/builder-contract.md", None, "sed", "builder-contract.template",
+     ["update", "--restamp"]),
+    (".gitignore", _own_ignore, "cat", "/.gitignore", ["enroll", "--force"]),
+    # AC8: the write itself fails, for any user.
+    ("CLAUDE.md", _own_text, "mktemp", ".clagentic-tmp.XXXXXX", ["update", "--restamp"]),
+]
+
 GIT_FOLDER = [_hooks_link, _info_link, _hook_file_link, _gitfile_other, _gitlink_other,
               _gitfile_worktree, _gitfile_submodule, _commondir, _commondir_inside]
 
@@ -335,6 +367,34 @@ class TestProjectWriteTargets(unittest.TestCase):
                 self.assertIn(named, out)
                 if argv[0] == "unenroll":
                     self.assertNotIn(p.repo, p.registry())
+
+    def test_refused_router_setting_keeps_settings(self):
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        before = p.read(".claude/settings.json")
+        rc, out = p.run("enroll", "--force", p.repo,
+                        CLAGENTIC_ROUTER_URL="http://127.0.0.1:1",
+                        CLAGENTIC_ROUTER_BEDROCK_MODE="1",
+                        CLAGENTIC_AUTH_MODE="enterprise", CLAGENTIC_ROUTER_TOKEN="x")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(p.read(".claude/settings.json"), before, out)
+        self.assertNotIn("enrolled: ", out)
+
+    def test_failed_source_or_write_keeps_the_old_file(self):
+        for name, prepare, tool, argument, argv in FAILING_SOURCE:
+            with self.subTest(name, tool=tool):
+                p = _Project(self)
+                rc, out = p.run("enroll", p.repo)
+                self.assertEqual(rc, 0, out)
+                if prepare:
+                    prepare(p)
+                before = p.read(name)
+                target = [p.repo] if argv[0] == "enroll" else []
+                rc, out = p.run(*argv, *target, PATH=p.path_with_failing(tool, argument))
+                self.assertEqual(p.read(name), before, out)
+                self.assertNotEqual(rc, 0, out)
+                self.assertNotRegex(out, r"(re-stamped|added)[^\n]*%s" % os.path.basename(name))
 
     def test_linked_state_folder_at_run_time(self):
         p = _Project(self)
