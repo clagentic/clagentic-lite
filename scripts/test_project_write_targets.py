@@ -478,7 +478,7 @@ class TestProjectWriteTargets(unittest.TestCase):
         transcript = os.path.join(p.root, "transcript")
         _write(transcript, "")
         payload = ('{"session_id":"s","tool_name":"Bash","output":"x",'
-                   '"transcript_path":"%s","tool_input":{"command":"rm -rf /"}}' % transcript)
+                   '"transcript_path":"%s","command":"rm -rf /"}' % transcript)
         env = dict(p.env, CLAGENTIC_SUMMARIZE_DEBOUNCE_SEC="0")
         before = p.outside_state()
         # (name, command, exit code: None for any failure)
