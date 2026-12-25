@@ -2391,7 +2391,7 @@ ds_may_open_databases() { ds_enrolled "$1" || { ds_state_folder_check "$1" && ds
 ds_git_ls_files() { _dgl_d="$1"; shift; GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=_ git -C "$_dgl_d" -c core.fsmonitor=false -c fetch.bundleURI= ls-files "$@"; }
 
 # ds_databases_check ROOT — false, saying why, when a database of ROOT has a side
-# file beside it, is tracked by git or, where there is no git, is another user's.
+# file beside it, is tracked by git or, unless ROOT is a git top, is another user's.
 ds_databases_check() {
   _dbc_bad=0
   for _dbc_s in journal wal shm; do
@@ -2409,18 +2409,15 @@ ds_databases_check() {
   _dbc_r=$(cd -P "$1" 2>/dev/null && pwd -P && echo x) || return "$_dbc_bad"
   _dbc_r="${_dbc_r%??}"
   _dbc_g="$_dbc_r"
-  while [ ! -e "$_dbc_g/.git" ]; do
-    if [ -z "$_dbc_g" ]; then  # no git here to ask whose folder it is
-      [ -e "$1/.clagentic" ] || return "$_dbc_bad"
-      # As git answers it: root also takes what its sudo caller owns.
-      _dbc_u=$(id -u) && _dbc_w="$_dbc_u" && { [ "$_dbc_u" != 0 ] || _dbc_w="${SUDO_UID:-0}"; } \
-        && _dbc_o=$(find "$1/.clagentic" -maxdepth 2 ! -user "$_dbc_u" ! -user "$_dbc_w" 2>/dev/null) \
-        && [ -z "$_dbc_o" ] && return "$_dbc_bad"
-      ds_target_msg "$1/.clagentic belongs to another user, or its owner cannot be read; its databases are not opened"
-      return 1
-    fi
-    _dbc_g="${_dbc_g%/*}"
-  done
+  while [ -n "$_dbc_g" ] && [ ! -e "$_dbc_g/.git" ]; do _dbc_g="${_dbc_g%/*}"; done
+  # Git answers for the owner of its top folder only. For any other folder the
+  # owner is asked here, as git does it: root also takes what its sudo caller owns.
+  if [ -e "$1/.clagentic" ] && [ "$_dbc_g" != "$_dbc_r" ]; then
+    _dbc_u=$(id -u) && _dbc_w="$_dbc_u" && { [ "$_dbc_u" != 0 ] || _dbc_w="${SUDO_UID:-0}"; } \
+      && _dbc_o=$(find "$1/.clagentic" -maxdepth 2 ! -user "$_dbc_u" ! -user "$_dbc_w" 2>/dev/null) && [ -z "$_dbc_o" ] \
+      || { ds_target_msg "$1/.clagentic belongs to another user, or its owner cannot be read; its databases are not opened"; return 1; }
+  fi
+  [ -e "$_dbc_g/.git" ] || return "$_dbc_bad"
   _dbc_b="${_dbc_r#"$_dbc_g"}"; _dbc_b="${_dbc_b#/}"
   # A newline inside a name becomes a space, then each zero byte a newline. The
   # substitution is a subshell, so its traps remove the file on a signal too.

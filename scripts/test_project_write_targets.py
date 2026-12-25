@@ -382,19 +382,25 @@ LINKED_STATE = [
     ("wrapper folder", [], None, ".clagentic"),
 ]
 
-# A folder without git that holds .clagentic/lite, the command started below it.
-# (name, what belongs to another user, SUDO_UID, stubbed tools, opened)
+# A folder that holds .clagentic/lite, the command started below it. None is a
+# folder without git, "repository" a folder inside one's own repository; a
+# worktree and a submodule have a .git file at their own top.
+# (name, where, what belongs to another user, SUDO_UID, stubbed tools, opened)
 OTHER = 65534
-FOLDERS_WITHOUT_GIT = [
-    ("own", [], None, [], True),
-    ("own, SUDO_UID set", [], str(OTHER), [], True),
-    ("another user's", [""], None, [], False),
-    ("another user's database", ["memory.db"], None, [], False),
-    ("root by sudo from the owner", [""], str(OTHER), [], True),
-    ("root by sudo from a third user", [""], "1234", [], False),
-    ("SUDO_UID without root", [""], str(OTHER), [("id", "echo 1234\n")], False),
-    ("owner cannot be asked: find", [], None, [("find", "exit 127\n")], False),
-    ("owner cannot be asked: id", [], None, [("id", "exit 127\n")], False),
+FOLDERS_BY_OWNER = [
+    ("own", None, [], None, [], True),
+    ("own, SUDO_UID set", None, [], str(OTHER), [], True),
+    ("another user's", None, [""], None, [], False),
+    ("another user's database", None, ["memory.db"], None, [], False),
+    ("root by sudo from the owner", None, [""], str(OTHER), [], True),
+    ("root by sudo from a third user", None, [""], "1234", [], False),
+    ("SUDO_UID without root", None, [""], str(OTHER), [("id", "echo 1234\n")], False),
+    ("owner cannot be asked: find", None, [], None, [("find", "exit 127\n")], False),
+    ("owner cannot be asked: id", None, [], None, [("id", "exit 127\n")], False),
+    ("another user's, inside one's own repository", "repository", [""], None, [], False),
+    ("own, inside one's own repository", "repository", [], None, [], True),
+    ("own linked worktree", "worktree", [], None, [], True),
+    ("own submodule", "submodule", [], None, [], True),
 ]
 
 
@@ -1166,13 +1172,23 @@ class TestProjectWriteTargets(unittest.TestCase):
                     self.assertNotIn("TEXT-IN-THE-DB", out)
                     self.assertRegex(out, r"%s is a link" % re.escape(named))
 
-    def test_a_folder_without_git_opens_only_its_owners_databases(self):
-        for name, others, sudo, stubs, opened in FOLDERS_WITHOUT_GIT:
+    def test_below_or_without_a_git_top_the_owner_of_a_database_counts(self):
+        for name, where, others, sudo, stubs, opened in FOLDERS_BY_OWNER:
             with self.subTest(name):
                 if (others or sudo) and os.getuid() != 0:
                     self.skipTest("a second owner and a root caller need root")
                 p = _Project(self)
-                folder = os.path.join(p.root, "plain")
+                folder = os.path.join(p.repo if where == "repository" else p.root, "plain")
+                if where == "worktree":
+                    _git(p.env, p.repo, "worktree", "add", "-q", folder, "-b", "side")
+                elif where == "submodule":
+                    sup = os.path.join(p.root, "sup")
+                    p.init(sup)
+                    _git(p.env, sup, "-c", "protocol.file.allow=always", "submodule",
+                         "--quiet", "add", p.repo, "sub")
+                    folder = os.path.join(sup, "sub")
+                if where in ("worktree", "submodule"):
+                    self.assertTrue(os.path.isfile(os.path.join(folder, ".git")))
                 state = os.path.join(folder, ".clagentic", "lite")
                 _state_databases(state)
                 below = os.path.join(folder, "below")
