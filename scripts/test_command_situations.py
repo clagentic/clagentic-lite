@@ -3,7 +3,9 @@ Every situation a command can start in, with what it may take from the folder.
 
 A project that is not enrolled gives a command nothing: not the settings of the
 project, not a module or a hook that lies in it, not a database that came with
-it. An enrolled project keeps its settings. Each situation runs a choice of
+it. An enrolled project keeps its settings. One exception is git's own: in a
+folder that came with its own .git, six gates let git itself start a program
+named in those settings. Each situation runs a choice of
 commands that covers each way of starting something, in a throwaway HOME with
 stand-ins for the model client and the scanners.
 
@@ -105,6 +107,8 @@ class _Situation:
                                 GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
         # The commands here go by the folder they start in.
         del self.env["CLAGENTIC_PROJECT_ROOT"]
+        # With it set, python would pass over the module trap by itself.
+        self.env.pop("PYTHONSAFEPATH", None)
         self.cli = os.path.join(case.tool, "bin", "clagentic-lite")
         self.work = os.path.join(self.home, "work")
         os.makedirs(self.work)
@@ -297,8 +301,16 @@ class TestCommandSituations(unittest.TestCase):
         cls.commands = list(COMMANDS)
         if os.environ.get("CLAGENTIC_TEST_ALL_COMMANDS"):
             cls.commands += MORE_COMMANDS
+        # A second owner cannot be made everywhere: tried once, on a scratch file.
+        probe = os.path.join(cls.scratch, "owner-probe")
+        _write(probe, "")
+        try:
+            os.chown(probe, 65534, 65534)
+            owners = True
+        except OSError:
+            owners = False
         rows = [(name, kind) for kind in PLANT for name in NOT_ENROLLED
-                if name != "repository of another owner" or os.getuid() == 0]
+                if owners or name != "repository of another owner"]
         rows += [(name, "settings") for name in ENROLLED]
 
         def measure(row):
@@ -321,7 +333,7 @@ class TestCommandSituations(unittest.TestCase):
             for name in NOT_ENROLLED:
                 with self.subTest(name, kind=kind):
                     if (name, kind) not in self.taken:
-                        self.skipTest("a second owner can only be made by root")
+                        self.skipTest("a second owner cannot be made here")
                     found = {}
                     for command, seen in self.taken[(name, kind)].items():
                         if name == "unpacked archive" and command in GIT_OWN:

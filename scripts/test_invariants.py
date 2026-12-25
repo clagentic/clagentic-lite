@@ -1597,6 +1597,16 @@ class TestProjectWritesGoThroughThePrimitive(unittest.TestCase):
         good = ['ds_mkdir_own "$_canon" "$_dot"', 'printf x | ds_write_own "$_canon" "$_gi"']
         self.assertEqual(_find_direct_project_writes(good), [])
 
+    def test_ls_files_starts_and_fetches_nothing(self):
+        for rel in ("bin/clagentic-lite", "scripts/platform.sh"):
+            with self.subTest(rel), open(os.path.join(TOOL_HOME, rel)) as f:
+                for line in f.read().split("\n"):
+                    rest = line.replace("ds_git_ls_files", "")
+                    if line.lstrip().startswith("#") or not re.search(r"\bls-files\b", rest):
+                        continue
+                    self.assertIn("GIT_ALLOW_PROTOCOL= ", line)
+                    self.assertIn("-c core.fsmonitor=false", line)
+
     def test_inline_python_is_isolated(self):
         bare = re.compile(r"(?m)^[^#\n]*\bpython3[\"']? +(?:-c|-(?=\s|$))")
         names = ["bin/clagentic-lite"] + ["scripts/" + n for n in

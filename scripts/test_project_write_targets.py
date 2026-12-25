@@ -1073,6 +1073,46 @@ class TestProjectWriteTargets(unittest.TestCase):
                     self.assertFalse(
                         os.path.exists(os.path.join(p.home, "used-git-setting")), out)
 
+    def test_a_missing_object_is_not_fetched_for_a_folder_that_is_not_enrolled(self):
+        # An index with a folder entry whose object is gone makes git ask a remote
+        # for it, and the folder's settings say which program does the asking.
+        mark = 'touch "$HOME/used-remote"; false'
+        for form, settings in (("ssh", (("remote.origin.url", "ssh://host.invalid/x"),
+                                        ("core.sshCommand", mark))),
+                               ("local", (("remote.origin.url", None),
+                                          ("remote.origin.uploadpack", mark)))):
+            for argv in (["show", "memory"], ["recall", "x"], ["remember", "n"],
+                         ["gates", "status"], ["enroll"]):
+                with self.subTest(form, command=" ".join(argv)):
+                    p = _Project(self)
+                    folder = os.path.join(p.root, "unpacked")
+                    p.init(folder)
+                    _write(os.path.join(folder, "d", "e", "f"), "x\n")
+                    _write(os.path.join(folder, "k", "g"), "y\n")
+                    _git(p.env, folder, "add", "d/e/f", "k/g")
+                    _git(p.env, folder, "commit", "-qm", "c")
+                    try:
+                        _git(p.env, folder, "sparse-checkout", "init", "--cone", "--sparse-index")
+                        _git(p.env, folder, "sparse-checkout", "set", "k")
+                    except subprocess.CalledProcessError:
+                        self.skipTest("this git has no sparse index")
+                    if "040000" not in _git(p.env, folder, "ls-files", "--sparse", "-s"):
+                        self.skipTest("this git has no sparse index")
+                    tree = _git(p.env, folder, "rev-parse", "HEAD:d")
+                    os.remove(os.path.join(folder, ".git", "objects", tree[:2], tree[2:]))
+                    for key, value in (("core.repositoryformatversion", "1"),
+                                       ("extensions.partialClone", "origin"),
+                                       ("remote.origin.promisor", "true"), *settings):
+                        _git(p.env, folder, "config", key, value or folder)
+                    state = os.path.join(folder, ".clagentic", "lite")
+                    os.makedirs(state)
+                    con = sqlite3.connect(os.path.join(state, "memory.db"))
+                    con.execute("create table turns(id integer primary key, ts text, session_id"
+                                " text, branch text, summary text, tags text, source text)")
+                    con.close()
+                    _rc, out = self.program(p, folder, argv)
+                    self.assertFalse(os.path.exists(os.path.join(p.home, "used-remote")), out)
+
     def test_unenroll_when_the_registry_cannot_be_written(self):
         p = _Project(self)
         rc, out = p.run("enroll", p.repo)
