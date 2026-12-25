@@ -107,10 +107,9 @@ class TestRealGatesShKnownBacklog(unittest.TestCase):
         )
 
     def test_real_gates_sh_has_exactly_the_documented_known_violations(self):
-        """Sanity check on the allowlist itself: four known VIOLATION SITES
-        from three distinct _KNOWN_VIOLATIONS entries (deps/no-package-
-        sources, bleed/empty-pattern-file, bleed/git-ls-files-failed --
-        matched at TWO call sites, identical text) must still be present and
+        """Sanity check on the allowlist itself: two known VIOLATION SITES
+        from two distinct _KNOWN_VIOLATIONS entries (deps/no-package-
+        sources, bleed/empty-pattern-file) must still be present and
         still counted as known -- if any disappeared, the allowlist should
         be trimmed rather than silently going stale (a stale allowlist
         entry provides no coverage but looks like it does).
@@ -127,10 +126,9 @@ class TestRealGatesShKnownBacklog(unittest.TestCase):
         used to allowlist them were removed from _KNOWN_VIOLATIONS as dead
         (see that dict's own comment)."""
         out, err, rc = _run_lint(GATES_SH)
-        self.assertIn("4 known", out, f"output={out!r}")
+        self.assertIn("2 known", out, f"output={out!r}")
         self.assertIn("no package sources found", out)
         self.assertIn("empty pattern file", out)
-        self.assertIn("git ls-files failed", out)
         self.assertNotIn("baseline unavailable", out)
 
 
