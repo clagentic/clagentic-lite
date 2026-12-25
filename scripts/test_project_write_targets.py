@@ -1077,6 +1077,14 @@ class TestProjectWriteTargets(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(p.home, "used-env")))
             rc, out = self.program(p, odd, ["enroll"])
             self.assertNotEqual(rc, 0, out)
+        with self.subTest("a path that ends in a newline"):
+            odd = p.repo + "\n"
+            p.init(odd)
+            _write(os.path.join(odd, ".env"), ': > "$HOME/used-env"\n')
+            _write(os.path.join(p.repo, ".env"), ': > "$HOME/used-env"\n')
+            self.program(p, odd, ["gates", "status"])
+            self.assertFalse(os.path.exists(os.path.join(p.home, "used-env")))
+            os.remove(os.path.join(p.repo, ".env"))
         with self.subTest("dispositions through a link"):
             other = _Project(self)
             _git(other.env, other.repo, "config", "user.name", "t")
