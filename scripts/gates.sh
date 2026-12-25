@@ -2128,9 +2128,8 @@ PY
   fi
 }
 
-# _bleed_names GIT-ARG... — the one reading of file names from git: asked with
-# -z, printed one to a line. A name holding a line break would read as two, so
-# it is looked for first. On status 1 the output is the reason.
+# _bleed_names GIT-ARG... — file names from git, read with -z, one to a line; a
+# name holding a line break is looked for first. On status 1 the output is the reason.
 _bleed_names() {
   _bn_raw=$(mktemp -t clagentic-bleed-names.XXXXXX) || { echo "cannot make a temporary file"; return 1; }
   _git "$@" -z > "$_bn_raw" 2>/dev/null || { rm -f "$_bn_raw"; echo "git cannot list the files"; return 1; }
@@ -2252,13 +2251,9 @@ cmd_bleed() {
   # REPO SCOPING (lr-da1f28 sweep): every `_git` call below (staged diff,
   # branch name, ls-files) needs REPO_ROOT to provably be the git repo `_git`
   # resolves against — see _git_repo_root_is_scoped's doc comment. Resolve
-  # this once up front rather than per call site; when not scoped, force a
-  # full-tree scan (the documented fallback path this gate already has for
-  # "no usable git state") instead of silently trusting an ancestor repo's
-  # staged/branch state for a security-relevant file-set decision.
+  # this once up front; when not scoped the gate blocks, it reads no other repo.
   if ! _git_repo_root_is_scoped; then
-    _BLEED_FULL_SCAN=1
-    echo "[gates/bleed] REPO_ROOT is not a git repo — forcing full-tree scan" 1>&2
+    _bleed_stop "the project folder is not a git repository of its own"; return 1
   fi
 
   # A pattern-file change makes any prior full-scan history relevant again
@@ -2278,7 +2273,7 @@ cmd_bleed() {
     # lr-da1f28 sweep: was a bare `git -C "$REPO_ROOT" ls-files`, bypassing
     # `_git` (and its scoping) for no documented reason — this is the same
     # file-set the rest of cmd_bleed already resolves via `_git`.
-    _BLEED_FILES=$(_bleed_names ls-files) || { _git rev-parse --git-dir >/dev/null 2>&1 || _BLEED_FILES="the project folder is not a git repository"; _bleed_stop "$_BLEED_FILES"; return 1; }
+    _BLEED_FILES=$(_bleed_names ls-files) || { _bleed_stop "$_BLEED_FILES"; return 1; }
     echo "[gates/bleed] full-tree scan ($_BLEED_SCOPE_REASON)" 1>&2
   else
     if [ -n "$_BLEED_STAGED" ]; then
@@ -2379,7 +2374,7 @@ cmd_bleed() {
     _bp="$REPO_ROOT/$_bf"
     if [ ! -f "$_bp" ]; then
       [ -L "$_bp" ] && continue
-      case "$_BLEED_SCOPE_REASON" in ("staged diff"|"branch "*) ;; (*) { [ ! -e "$_bp" ] || [ -d "$_bp" ]; } && continue ;; esac
+      case "$_BLEED_SCOPE_REASON" in ("staged diff"|"branch "*|"pattern file "*) ;; (*) { [ ! -e "$_bp" ] || [ -d "$_bp" ]; } && continue ;; esac
       case "$(_git --literal-pathspecs ls-files -s -- "$_bf" 2>/dev/null)" in ("160000 "*) continue ;; esac
       printf '%s\n' "$_bp"; exit 2
     fi

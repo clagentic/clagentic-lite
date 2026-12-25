@@ -365,7 +365,9 @@ _ODD_NAMES = (
     "what?.txt", "br[1].txt",
 )
 _ACCENT = "caf\u00e9.txt"
-_BOTH = ("bleed", "ship")
+_BOTH = (("bleed", ()), ("ship", ()))
+# ship takes no --full-scan.
+_ONLY = {"full scan, deleted in the work tree": (("bleed", ("--full-scan",)),)}
 
 
 def _git(work, *args):
@@ -440,6 +442,31 @@ def _no_git(work, word):
     shutil.rmtree(os.path.join(work, ".git"))
 
 
+def _pattern_file_staged_and_file_gone(work, word):
+    _git(work, "add", "--", ".clagentic/bleed-patterns")
+    _staged_but_gone(work, word)
+
+
+def _pattern_file_staged_and_worktree_deletion(work, word):
+    _git(work, "add", "--", ".clagentic/bleed-patterns")
+    os.remove(os.path.join(work, "gone"))
+
+
+def _worktree_deletion(work, word):
+    os.remove(os.path.join(work, "gone"))
+
+
+def _inside_another_repository(outer_staged):
+    def setup(work, word):
+        inner = os.path.join(work, "inner")
+        _write_pattern_file(inner)
+        _put(inner, "a_plain", word)
+        if outer_staged:
+            _stage(work, "zz_outer")
+        return inner  # the project folder of this row
+    return setup
+
+
 def _listing_fails(pattern):
     def setup(work, word):
         # Only the call shape of the gate fails; the other callers of ls-files go on.
@@ -474,6 +501,15 @@ _STATES = [
     ("line break in a name with word", _line_break_name, True, 1, "block", "line break"),
     ("accented name alone", _accented_name_alone, False, 0, "pass", ""),
     ("staged but gone", _staged_but_gone, False, 1, "block", "a_plain"),
+    ("pattern file staged, staged file gone", _pattern_file_staged_and_file_gone, True, 1, "block",
+     os.sep + "a_plain"),
+    ("pattern file staged, deleted in the work tree", _pattern_file_staged_and_worktree_deletion, False,
+     1, "block", os.sep + "gone"),
+    ("full scan, deleted in the work tree", _worktree_deletion, False, 0, "pass", ""),
+    ("folder inside another repository", _inside_another_repository(False), True, 1, "block",
+     "not a git repository"),
+    ("folder inside another repository with a staged file", _inside_another_repository(True), True, 1,
+     "block", "not a git repository"),
     ("staged list fails", _listing_fails('"diff --cached "*'), False, 1, "block", "cannot list"),
     ("branch list fails", _listing_fails('"diff "*...HEAD*'), False, 1, "block", "cannot list"),
     ("full list fails", _listing_fails('"ls-files "*'), False, 1, "block", "cannot list"),
@@ -542,11 +578,11 @@ class TestBleedReadsEveryListedFile(unittest.TestCase):
 
     def test_states(self):
         for label, setup, word, code, outcome, says in _STATES:
-            for mode in _BOTH:
+            for mode, args in _ONLY.get(label, _BOTH):
                 with self.subTest(label, mode=mode):
                     work, home = self._repo()
-                    setup(work, _MARKER + "\n" if word else "clean\n")
-                    result, row = self._gate(work, home, mode)
+                    project = setup(work, _MARKER + "\n" if word else "clean\n") or work
+                    result, row = self._gate(project, home, mode, *args)
                     self.assertEqual((result.returncode, row), (code, outcome),
                                      result.stdout + result.stderr)
                     self.assertIn(says, result.stderr + result.row_text)
