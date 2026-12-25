@@ -448,7 +448,7 @@ cmd_seed_demo() {
 # not a per-repo semantic choice), so skipping ds_load_env for `init`
 # specifically closes the pre-trust execution window with no material
 # behavior change. Every other subcommand (log-turn, recall, summarize-turn,
-# digest, seed-demo) is reachable only post-enrollment (hook shims/operator
+# digest, seed-demo) gets the repo layer unless the command latched it off (hook shims/operator
 # already working in an enrolled repo) and still gets the full, unchanged
 # ds_load_env exactly as before this fold-in.
 if [ "${1:-}" != "init" ]; then

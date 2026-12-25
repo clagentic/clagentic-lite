@@ -183,10 +183,9 @@ ds_load_global_env() {
 # process the moment this function is called with that repo as
 # ds_repo_root()'s result. That is fine, by design, for the POST-enrollment
 # runtime scripts (gates.sh, llm-client.sh, memory.sh, smoke.sh, every hook
-# shim) — they only ever run against a repo the operator already
-# deliberately enrolled (hooks fire from inside that repo's own git
-# lifecycle; gates.sh/memory.sh/llm-client.sh are invoked by those hooks or
-# by an operator who has already chosen to work in that repo). It is NOT
+# shim): hooks are wired by enroll, the command latches this layer off
+# outside an enrolled project (_cli_latch_repo_env), and scripts started
+# directly are for enrolled projects. It is NOT
 # fine to call this unconditionally from bin/clagentic-lite's own top-level
 # CLI dispatch, because that runs BEFORE any trust decision exists: an
 # operator who merely clones an unfamiliar repo and runs `clagentic-lite
@@ -234,10 +233,9 @@ ds_load_repo_env() {
 # runtime entry point EXCEPT bin/clagentic-lite calls (hooks, gates.sh,
 # llm-client.sh, memory.sh, smoke.sh) — unchanged behavior, unchanged
 # contract, from before the ds_load_global_env/ds_load_repo_env split
-# (lr-33fb89 fold-in). Those entry points only ever run post-enrollment
-# (see ds_load_repo_env's docstring for why that precondition holds for
-# them) so combining both loads unconditionally remains correct and safe
-# there.
+# (lr-33fb89 fold-in). The hooks are wired by enroll; through the command, the
+# dispatch latches the per-repo layer off where the project is not enrolled
+# (_cli_latch_repo_env). Scripts started directly are for enrolled projects.
 #
 # bin/clagentic-lite does NOT call this combined function — see its own
 # call site (ds_load_global_env, then a registry-gated ds_load_repo_env)
@@ -2087,8 +2085,7 @@ _bounded_failure_reason() {
 # ---------------------------------------------------------------- project write targets
 #
 # Every write, mode change and delete in a project goes through these. Own
-# places (.gitignore, .claude, .clagentic, hooks) may not be a link at any
-# step. CLAUDE.md and AGENTS.md may be a link to a file inside the work tree.
+# places may not be a link at any step; CLAUDE.md and AGENTS.md may be one.
 # A link in a folder above BASE or ROOT is followed; none below is.
 
 # Control characters are dropped: a message can carry a name found on disk.
@@ -2324,12 +2321,25 @@ ds_git_dirs() {
   return 0
 }
 
-# ds_may_open_databases ROOT — true when ROOT is registered, or when no database
-# of it came with the repository: one with a side file beside it, or one that
-# git tracks. A registered project costs the one grep.
 DS_REGISTRY="${HOME:-}/.local/state/clagentic/registry"
-ds_may_open_databases() {
-  grep -qxF "$(cd -P "$1" 2>/dev/null && pwd -P)" "$DS_REGISTRY" 2>/dev/null && return 0
+
+# ds_enrolled ROOT — ROOT, links resolved, is in the registry, or is a proven
+# linked worktree of a project whose main folder is.
+ds_enrolled() (
+  _de_r=$(cd -P "$1" 2>/dev/null && pwd -P) || exit 1
+  grep -qxF "$_de_r" "$DS_REGISTRY" 2>/dev/null && exit 0
+  [ -f "$_de_r/.git" ] || exit 1
+  ds_git_env_scrub
+  ds_git_dirs "$_de_r" 2>/dev/null || exit 1
+  [ "$DS_GIT_DIR" != "$DS_GIT_COMMON" ] && [ "${DS_GIT_COMMON##*/}" = ".git" ] \
+    && grep -qxF "${DS_GIT_COMMON%/.git}" "$DS_REGISTRY" 2>/dev/null
+)
+
+ds_may_open_databases() { ds_enrolled "$1" || ds_databases_check "$1"; }
+
+# ds_databases_check ROOT — false, saying why, when a database of ROOT came with
+# the repository: one with a side file beside it, or one that git tracks.
+ds_databases_check() {
   _dbc_bad=0
   for _dbc_s in journal wal shm; do
     for _dbc_f in "$1/.clagentic/lite/memory.db-$_dbc_s" "$1/.clagentic/lite/audit.db-$_dbc_s"; do
@@ -2356,9 +2366,8 @@ ds_may_open_databases() {
   return "$_dbc_bad"
 }
 
-# ds_state_folder_link ROOT — prints the first link among .clagentic,
-# .clagentic/lite and the entries directly in lite; nothing is written deeper.
-# The other entries of .clagentic are the person's own and are only read.
+# ds_state_folder_link ROOT — the first link among .clagentic, lite and the
+# entries directly in lite; the rest of .clagentic is only read.
 ds_state_folder_link() {
   if [ -L "$1/.clagentic" ]; then
     printf '%s\n' "$1/.clagentic"

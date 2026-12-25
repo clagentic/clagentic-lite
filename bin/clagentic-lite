@@ -178,7 +178,7 @@ OLD_GLOBAL_CONFIG="$HOME/.config/clagentic/config"
 # enrolled, never trusted — executes that repo's .clagentic/config with zero
 # prior trust signal (bobbie.sast.3, PR #152 review). gates.sh/llm-client.sh/
 # memory.sh/smoke.sh/every hook shim keep using the combined ds_load_env
-# unchanged: they only ever run post-enrollment (invoked by a repo's own
+# unchanged; the command latches the repo layer off where not enrolled (a repo's own
 # git hooks, or by an operator already working inside a repo they enrolled),
 # so that precondition holds for them and does not hold for the CLI's own
 # bootstrap. See _cli_maybe_load_repo_env (below, called from dispatch)
@@ -358,6 +358,17 @@ _cli_maybe_load_repo_env() {
   [ -n "$_cmlre_root" ] || return 0
   grep -qxF "$_cmlre_root" "$REGISTRY" 2>/dev/null || return 0
   ds_load_repo_env
+}
+
+# _cli_latch_repo_env — outside an enrolled project, sets ds_load_repo_env's
+# latch for the scripts recall, remember and gates hand over to.
+_cli_latch_repo_env() {
+  # ds_repo_root, because that is the root the settings are loaded from.
+  _clr_root=$(ds_repo_root)
+  [ -z "$_clr_root" ] || ! ds_enrolled "$_clr_root" || return 0
+  export CLAGENTIC_REPO_ENV_LOADED=1
+  [ -f "$_clr_root/.clagentic/config" ] || [ -f "$_clr_root/.env" ] || return 0
+  warn "the settings of $_clr_root were not used: it is not enrolled (run \`clagentic-lite enroll\` there)"
 }
 
 # ---------------------------------------------------------------- helpers
@@ -3703,7 +3714,10 @@ _project_targets_check() {
   _ptc_r="$1"; _ptc_kind="$2"; _ptc_mode="$3"; _ptc_bad=0
   ds_state_folder_check "$_ptc_r" || _ptc_bad=1
   ds_git_dirs "$_ptc_r" || return 1
-  [ "$_ptc_mode" != "enroll" ] || ds_may_open_databases "$_ptc_r" || _ptc_bad=1
+  # A first enroll goes by the registry alone, a worktree included.
+  [ "$_ptc_mode" != "enroll" ] \
+    || grep -qxF "$(cd -P "$_ptc_r" && pwd -P)" "$REGISTRY" 2>/dev/null \
+    || ds_databases_check "$_ptc_r" || _ptc_bad=1
   _ptc_force=0
   [ "$_ptc_mode" = "enroll" ] && _ptc_force="${ENROLL_FORCE:-0}"
 
@@ -6379,13 +6393,11 @@ HTMLEOF
 # that stays in this process and might read a repo-scoped CLAGENTIC_* value
 # for the enrolled repo at cwd. `init` and `enroll` are the deliberate
 # exceptions (see _cli_maybe_load_repo_env's own docstring for why enroll
-# specifically must not load it); recall/remember/gates exec into
-# memory.sh/gates.sh, which load it themselves via the unchanged combined
-# ds_load_env — calling it here too would be a harmless but pointless
-# second (idempotent) load, so it is skipped for those to keep this call
-# scoped to the subcommands that actually need it in THIS process.
-case "${1:-}" in
-  init|enroll|recall|remember|gates) : ;;
+# specifically must not load it); recall/remember/gates exec into scripts
+# that load it themselves, so for those the latch decides here.
+case "${1:-}:${2:-}" in
+  init:*|enroll:*|gates:init) : ;;
+  recall:*|remember:*|gates:*) _cli_latch_repo_env ;;
   *) _cli_maybe_load_repo_env ;;
 esac
 

@@ -8438,7 +8438,7 @@ cmd_tail() {
 # process frame down. Every OTHER subcommand here (bleed, secrets, deps,
 # sast, review, adversarial, ship, pre-push, log-run, digest, status,
 # tail, merge-gate, render-review, deferrals-lint, audit-vocab-lint) is
-# reachable ONLY post-enrollment (via a hook shim `enroll` itself installs,
+# given the repo layer unless the command latched it off (via a hook shim `enroll` installs,
 # or an operator deliberately running `clagentic-lite gates <subcmd>` /
 # this script directly against a repo they are already working in) -- see
 # ds_load_repo_env's docstring in platform.sh for why that precondition is
