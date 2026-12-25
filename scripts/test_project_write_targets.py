@@ -9,6 +9,8 @@ outside the project before and after.
 Run with: python3 -m unittest scripts.test_project_write_targets -v
 """
 import os
+import pty
+import re
 import shutil
 import stat
 import subprocess
@@ -121,6 +123,21 @@ class _Project:
     def read(self, name):
         with open(os.path.join(self.repo, name), "rb") as f:
             return f.read()
+
+    def run_tty(self, *argv):
+        """Run with a terminal on stdin that accepts the nested-repo offer."""
+        master, slave = pty.openpty()
+        try:
+            proc = subprocess.Popen(
+                [os.path.join(self.case.tool, "bin", "clagentic-lite")] + list(argv),
+                cwd=self.root, env=self.env, stdin=slave, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True)
+            os.close(slave)
+            os.write(master, b"Y\n")
+            out, _ = proc.communicate(timeout=120)
+            return proc.returncode, out
+        finally:
+            os.close(master)
 
     def registry(self):
         found = []
@@ -269,6 +286,37 @@ FAILING_SOURCE = [
     # AC8: the write itself fails, for any user.
     ("CLAUDE.md", _own_text, "mktemp", ".clagentic-tmp.XXXXXX", ["update", "--restamp"]),
 ]
+
+# (place in the wrapper folder, link target)
+WRAPPER_LINKS = [
+    (".clagentic-project", "../outside/file"),
+    (".claude", "../outside/dir"),
+    ("CLAUDE.md", "../outside/marked"),
+    (".gitignore", "../outside/file"),
+]
+
+LEGACY_IGNORE = "build/\n.clagentic/report.html\n"
+
+
+def _old_state(p):
+    shutil.rmtree(os.path.join(p.repo, ".clagentic", "lite"))
+    _write(os.path.join(p.repo, ".clagentic", "report.html"), "old\n")
+    _write(os.path.join(p.repo, ".gitignore"), LEGACY_IGNORE)
+
+
+def _linked_ignore(p):
+    _old_state(p)
+    _write(os.path.join(p.outside, "legacy"), LEGACY_IGNORE)
+    p.relink(".gitignore", "../outside/legacy")
+
+
+def _linked_old_state(p):
+    _write(os.path.join(p.outside, "old", "report.html"), "old\n")
+    p.relink(".clagentic", "../outside/old")
+
+
+ROUTERS = [{}, {"CLAGENTIC_ROUTER_URL": "http://127.0.0.1:1", "CLAGENTIC_ROUTER_TOKEN": "x"}]
+
 
 GIT_FOLDER = [_hooks_link, _info_link, _hook_file_link, _gitfile_other, _gitlink_other,
               _gitfile_worktree, _gitfile_submodule, _commondir, _commondir_inside]
@@ -434,6 +482,134 @@ class TestProjectWriteTargets(unittest.TestCase):
                 self.assertIn("enroll --force", out)
                 if argv[0] == "update":
                     self.assertIn("re-stamped (--restamp): %s" % second, out)
+
+    def test_own_files_in_the_state_folder_may_be_links(self):
+        p = _Project(self)
+        rc, out = p.run("enroll", p.repo)
+        self.assertEqual(rc, 0, out)
+        for name in ("osv-ignore", "dispositions.json"):
+            p.relink(".clagentic/" + name, "../../outside/file")
+        before = p.outside_state()
+        proc = subprocess.run(
+            ["sh", os.path.join(self.tool, "scripts", "gates.sh"), "log-run", "row", "pass", "x"],
+            cwd=p.repo, env=p.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        rc, out = p.run("enroll", "--force", p.repo)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(p.outside_state(), before, out)
+
+    def test_a_linked_folder_above_the_project_is_followed(self):
+        p = _Project(self)
+        work, data = os.path.join(p.root, "work"), os.path.join(p.root, "data")
+        repo = os.path.join(work, "proj")
+        os.makedirs(work)
+        p.init(repo)
+        rc, out = p.run("enroll", repo)
+        self.assertEqual(rc, 0, out)
+        os.rename(work, data)
+        os.symlink("data", work)
+        for argv in (["update", "--restamp"], ["rotate"], ["unenroll", repo]):
+            with self.subTest(argv[0]):
+                rc, out = p.run(*argv)
+                self.assertEqual(rc, 0, out)
+                if argv[0] == "update":
+                    self.assertIn("re-stamped (--restamp): %s/.claude/settings.json" % repo, out)
+
+    def test_unenroll_and_a_linked_state_folder(self):
+        for flags, fails in (([], False), (["--purge"], True)):
+            with self.subTest(flags=flags):
+                p = _Project(self)
+                rc, out = p.run("enroll", p.repo)
+                self.assertEqual(rc, 0, out)
+                os.rename(os.path.join(p.repo, ".clagentic"), os.path.join(p.outside, "st"))
+                p.relink(".clagentic", "../outside/st")
+                before = p.outside_state()
+                rc, out = p.run("unenroll", *flags, p.repo)
+                self.assertEqual(rc != 0, fails, out)
+                self.assertEqual(p.outside_state(), before, out)
+                self.assertIn(".clagentic", out)
+                self.assertNotIn("commits", out)
+                self.assertNotIn("enroll --force", out)
+                self.assertNotIn(p.repo, p.registry())
+
+    def test_update_moves_old_state_files(self):
+        for prepare, fails in ((_old_state, False), (_linked_ignore, True),
+                               (_linked_old_state, True)):
+            with self.subTest(prepare.__name__):
+                p = _Project(self)
+                rc, out = p.run("enroll", p.repo)
+                self.assertEqual(rc, 0, out)
+                prepare(p)
+                before = p.outside_state()
+                rc, out = p.run("update")
+                self.assertEqual(rc != 0, fails, out)
+                self.assertEqual(p.outside_state(), before, out)
+                if not fails:
+                    self.assertEqual(p.read(".clagentic/lite/report.html"), b"old\n")
+                    ignore = p.read(".gitignore").decode()
+                    self.assertNotIn(".clagentic/report.html", ignore)
+                    self.assertIn(".clagentic/lite/", ignore)
+
+    def test_wrapper_refuses_a_target_that_leads_out(self):
+        for name, target in WRAPPER_LINKS:
+            with self.subTest(name):
+                p = _Project(self)
+                wrapper = os.path.join(p.root, "wrap")
+                os.makedirs(wrapper)
+                nested = os.path.join(wrapper, "nested")
+                p.init(nested)
+                p.link(os.path.join(wrapper, name), target)
+                before, inside = p.outside_state(), _snapshot(wrapper)
+                rc, out = p.run_tty("enroll", wrapper)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn(name, out)
+                self.assertEqual(p.outside_state(), before, out)
+                self.assertEqual(_snapshot(wrapper), inside, out)
+                self.assertNotIn(nested, p.registry())
+
+    def test_ordinary_files_restamp_to_what_a_fresh_enroll_writes(self):
+        # The reference is a fresh enroll by the same tool, so that the row does
+        # not depend on a pinned earlier commit.
+        for kind in ("repository", "submodule"):
+            for router in ROUTERS:
+                with self.subTest(kind, router=bool(router)):
+                    p = _Project(self)
+                    repo = p.repo
+                    if kind == "submodule":
+                        sup = os.path.join(p.root, "sup")
+                        p.init(sup)
+                        _git(p.env, sup, "-c", "protocol.file.allow=always", "submodule",
+                             "--quiet", "add", p.repo, "sub")
+                        repo = os.path.join(sup, "sub")
+                    rc, out = p.run("enroll", repo, **router)
+                    self.assertEqual(rc, 0, out)
+                    hooks = _git(p.env, repo, "rev-parse", "--path-format=absolute",
+                                 "--git-path", "hooks")
+                    files = [os.path.join(repo, name) for name in
+                             (".claude/settings.json", "CLAUDE.md",
+                              ".clagentic/lite/builder-contract.md")]
+                    files += [os.path.join(hooks, name) for name in ("pre-commit", "pre-push")]
+                    with open(os.path.join(repo, "CLAUDE.md"), "a") as f:
+                        f.write("own text\n")
+
+                    def state():
+                        found = []
+                        for path in files:
+                            with open(path, "rb") as f:
+                                found.append((path, stat.S_IMODE(os.stat(path).st_mode),
+                                              f.read()))
+                        return found
+
+                    fresh = state()
+                    rc, out = p.run("update", "--restamp", **router)
+                    self.assertEqual(rc, 0, out)
+                    self.assertEqual(state(), fresh, out)
+                    for path, _mode, data in fresh:
+                        with open(path, "wb") as f:
+                            f.write(re.sub(rb"(version: |\xc2\xb7 )v\d+", rb"\1v0", data))
+                    rc, out = p.run("update", **router)
+                    self.assertEqual(rc, 0, out)
+                    self.assertEqual(state(), fresh, out)
 
     def test_shared_file_link_inside_the_project_stays_a_link(self):
         p = _Project(self, [("CLAUDE.md", "AGENTS.md")])
